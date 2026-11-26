@@ -20,6 +20,9 @@ dependencies = [
     # RPi.GPIO for adafruit-blinka on the Pi 4, whose pins it drives through RPi.GPIO (on the Pi 5 it
     # uses lgpio). rpi-lgpio provides RPi.GPIO on top of lgpio; see override-dependencies below.
     "rpi-lgpio; sys_platform == 'linux' and platform_machine == 'aarch64'",
+    # adafruit-blinka 9 and later drive the Pi 4's pins through gpiod (the libgpiod v2 bindings) and
+    # fail to import board without it.
+    "gpiod>=2.2.2,<3; sys_platform == 'linux' and platform_machine == 'aarch64'",
     # Environmental sensors (board/busio come from adafruit-blinka)
     "adafruit-blinka",
     "adafruit-circuitpython-tsl2591",
