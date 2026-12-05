@@ -80,18 +80,27 @@ def GetUSBDrives():
             pass
     return sorted(drives)
 
-def GetUnmountedUSBDisks():
-    """USB storage disks the kernel has found (sda, sdb...) with nothing on them mounted. A stick
-    that stalls when read, as some do in the Pi's blue USB 3.0 ports, ends up like this: detected
-    but never mounted. Reads only /sys and /proc, so it never touches the stuck drive itself."""
+def GetUSBDisks():
+    """USB storage disks the kernel has found (sda, sdb...), each with whether anything on it is
+    mounted. Reads only /sys and /proc, so it never touches a drive that has stalled, as some
+    sticks do in the Pi's blue USB 3.0 ports: detected, but never mounted."""
     try:
         with open("/proc/mounts") as f:
             mounted = [line.split()[0] for line in f]
         disks = [d for d in os.listdir("/sys/block") if d.startswith("sd")]
     except OSError:
-        return []
-    return [d for d in disks if "/usb" in os.path.realpath("/sys/block/"+d)
-            and not any(m.startswith("/dev/"+d) for m in mounted)]
+        return {}
+    return {d: any(m.startswith("/dev/"+d) for m in mounted)
+            for d in disks if "/usb" in os.path.realpath("/sys/block/"+d)}
+
+def USBPartitions(disk):
+    """Device names to mount for a disk: its partitions (sda1...), or the disk itself when it
+    has none, as with a stick formatted without a partition table."""
+    try:
+        parts = sorted(p for p in os.listdir("/sys/block/"+disk) if p.startswith(disk))
+    except OSError:
+        parts = []
+    return parts or [disk]
 
 def GetUSBDrive(folder):
     """First attached USB drive that has the given top-level folder, or None.
@@ -219,7 +228,8 @@ class MyMainWindow(QtWidgets.QMainWindow):
         self.DFMButtons = {}
         self.UpdateProgramGUI()
         self.isUSBAttached=False
-        self.unmountedUSBDisks={}  # disk name -> time first seen unmounted, or None once warned about
+        self.usbDisks={}  # disk name -> time it was plugged in, or None once mounted or warned about
+        self.mountProcesses=[]
         self.isCopyingData=False
         self.DisableButtons()
 
@@ -342,18 +352,39 @@ class MyMainWindow(QtWidgets.QMainWindow):
             self.isUSBAttached=isAttached
             self.StatusBar.showMessage("USB connected..." if isAttached else "USB removed...",2000)
             self.UpdateUSBButtons()
-        self.CheckUnreadableUSB()
+        self.CheckUnmountedUSB()
 
-    def CheckUnreadableUSB(self):
-        # Auto-mounting takes a second or two; a USB disk still unmounted after 10 s isn't going
-        # to be, so say so once per insertion rather than leave the USB buttons silently greyed out.
+    def CheckUnmountedUSB(self):
+        # The kiosk session has no desktop to mount sticks, so ask udisks to, once per insertion: a
+        # stick the app unmounted after a copy stays unmounted. Mounting takes a second or two; a
+        # stick still unmounted after 10 s isn't going to be, so say so rather than leave the USB
+        # buttons silently greyed out.
         now = time.monotonic()
-        disks = GetUnmountedUSBDisks()
-        self.unmountedUSBDisks = {d: self.unmountedUSBDisks.get(d, now) for d in disks}
-        for d, firstSeen in self.unmountedUSBDisks.items():
-            if firstSeen is not None and now-firstSeen >= 10:
-                self.unmountedUSBDisks[d] = None
+        disks = GetUSBDisks()
+        self.usbDisks = {d: t for d, t in self.usbDisks.items() if d in disks}
+        self.mountProcesses = [p for p in self.mountProcesses if p.poll() is None]
+        for d, isMounted in disks.items():
+            if d not in self.usbDisks:
+                self.usbDisks[d] = now
+                if not isMounted:
+                    self.MountUSB(d)
+            if isMounted:
+                self.usbDisks[d] = None
+            elif self.usbDisks[d] is not None and now-self.usbDisks[d] >= 10:
+                self.usbDisks[d] = None
                 self.StatusBar.showMessage("USB drive detected but not readable. Try a black USB 2.0 port.",15000)
+
+    def MountUSB(self,disk):
+        # In the background: udisksctl waits as long as the drive does, and a stalled one never answers.
+        # It mounts at /media/<user>/<label>, as the desktop would. A desktop session may mount the
+        # stick first; udisksctl then just fails.
+        for part in USBPartitions(disk):
+            try:
+                self.mountProcesses.append(subprocess.Popen(
+                    ["udisksctl","mount","--no-user-interaction","-b","/dev/"+part],
+                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+            except OSError as e:
+                print("Can't mount /dev/"+part+": "+str(e))
 
     def UpdateUSBButtons(self):
         # USB actions need a drive and are locked while a program runs or data is copying.
@@ -1095,15 +1126,42 @@ def LogException(excType,excValue,excTraceback):
     traceback.print_exception(excType,excValue,excTraceback)
     sys.stdout.flush()
 
-def ScreenScaleFactor(app):
-    """Largest quarter-step factor at which the 800x480 design fits the primary screen, at least 1:
+def FitScale(width,height):
+    """Largest quarter-step factor at which the 800x480 design fits a screen, at least 1:
     1.5 on the 1280x720 Touch Display 2, 1 on the 800x480 display."""
+    scale = min(width/DESIGN_SIZE[0], height/DESIGN_SIZE[1])
+    return max(1, int(scale*4)/4)
+
+def ScreenScaleFactor(app):
     screen = app.primaryScreen()
     if screen is None:
         return 1
     size = screen.size()
-    scale = min(size.width()/DESIGN_SIZE[0], size.height()/DESIGN_SIZE[1])
-    return max(1, int(scale*4)/4)
+    return FitScale(size.width(), size.height())
+
+def KernelScreenScaleFactor():
+    """FitScale for the connected display from the kernel's list of its modes, the first being the
+    one in use, so it is known before the application object exists. The long side is taken as the
+    width: the Touch Display 2 is a 720x1280 panel that the compositor turns to landscape. None
+    unless exactly one display is connected."""
+    sizes = []
+    try:
+        names = os.listdir("/sys/class/drm")
+    except OSError:
+        return None
+    for name in names:
+        folder = os.path.join("/sys/class/drm", name)
+        try:
+            with open(os.path.join(folder, "status")) as f:
+                if f.read().strip() != "connected":
+                    continue
+            with open(os.path.join(folder, "modes")) as f:
+                sizes.append(sorted((int(n) for n in f.readline().strip().split("x")), reverse=True))
+        except (OSError, ValueError):
+            continue
+    if len(sizes) != 1 or len(sizes[0]) != 2:
+        return None
+    return FitScale(*sizes[0])
 
 def RestartScaledToScreen(app):
     """Starts the app again with QT_SCALE_FACTOR set when the screen is bigger than the design.
@@ -1131,10 +1189,15 @@ def main():
     # Nothing on the MCU's screen is edited by typing, and on Wayland Qt asks for the on-screen
     # keyboard whenever a text box, even a read-only one, or a table gets the focus.
     os.environ["QT_IM_MODULE"] = "none"
+    if("MCU" in platform.node()) and "QT_SCALE_FACTOR" not in os.environ:
+        # A screen bigger than the 800x480 design (e.g. Touch Display 2): the kernel's mode list
+        # gives the factor before Qt starts, which saves RestartScaledToScreen's second start.
+        scale = KernelScreenScaleFactor()
+        if scale is not None and scale > 1:
+            os.environ["QT_SCALE_FACTOR"] = "{:g}".format(scale)
     app = QtWidgets.QApplication(sys.argv)
     if("MCU" in platform.node()):
-        # A screen bigger than the 800x480 design (e.g. Touch Display 2): does not return, the
-        # app starts again scaled to fit.
+        # Only when the kernel couldn't say: does not return, the app starts again scaled to fit.
         RestartScaledToScreen(app)
     scale = os.environ.get("QT_SCALE_FACTOR")
     print(datetime.datetime.today().strftime("%Y-%m-%d %H:%M:%S")+" PyMCU "+APP_VERSION+" starting"
