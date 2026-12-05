@@ -29,9 +29,17 @@ GOLDEN_2_0_0 = "05fd0100280008000003e800000000000007d000140000ffff001e03ff03ff03
 
 
 def PR10():
-    items = [("Type", "ProgressiveRatio", 2), ("ActivationMs", "500", 3), ("Step", "10", 4), ("Cap", "200", 5),
-             ("Acclimation", "3", 6)]
+    """Progressive ratio in Events (the golden instruction, the same bytes as the firmware's test)."""
+    items = [("Type", "ProgressiveRatio", 2), ("Counter", "Events", 3), ("ActivationMs", "500", 4), ("Step", "10", 5),
+             ("Cap", "200", 6), ("Acclimation", "3", 7)]
     return Paradigm.Paradigm.FromSettings("PR10", items, 1)
+
+
+def Contact():
+    """The 3.5.2 progressive ratio: 1 s more contact for each Activation, after 10 Acclimation Activations."""
+    items = [("Type", "ProgressiveRatio", 2), ("Counter", "Contact", 3), ("ActivationMs", "500", 4),
+             ("FirstRequirement", "1000", 5), ("Step", "1000", 6), ("Acclimation", "10", 7)]
+    return Paradigm.Paradigm.FromSettings("Contact", items, 1)
 
 
 def ClosedLoop():
@@ -114,6 +122,28 @@ class Instructions(unittest.TestCase):
         self.assertEqual(hold70.FirmwareNeeded((1, 0, 5)), "times above 65535 ms need firmware 2.0.0")
         for version in (None, (1, 0, 5), (3, 5, 0)):
             self.assertEqual(PR10().FirmwareNeeded(version), "the ProgressiveRatio Paradigm type needs firmware 4.0.0")
+        for version in ((4, 0, 0), (4, 0, 1)):
+            self.assertIsNone(PR10().FirmwareNeeded(version))
+
+    def test_contact_counter_needs_4_0_1(self):
+        # 4.0.0 would ignore the flag and count Events.
+        for version in (None, (3, 5, 2), (4, 0, 0)):
+            self.assertEqual(Contact().FirmwareNeeded(version),
+                             "counting contact (Counter: Contact, the ProgressiveRatio default) needs firmware 4.0.1; "
+                             "with 'Counter: Events' it runs on 4.0.0")
+        self.assertIsNone(Contact().FirmwareNeeded((4, 0, 1)))
+        self.assertIsNone(Contact().FirmwareNeeded((4, 1, 0)))
+
+    def test_contact_counter_flag_and_units(self):
+        instruct = Instruction.DFMInstruction(Enums.DARKSTATE.OFF, Contact())
+        instruct.SetOptoValues([20] + [Instruction.OFF] * 11)
+        for keepState, flags in ((False, 0x02), (True, 0x03)):
+            payload = COMM.ParadigmInstructionPayload(instruct, 1, keepState)
+            self.assertEqual(payload[3], flags)
+        # FirstRequirement, Step and Cap in the DFM's 10 ms units.
+        self.assertEqual(struct.unpack(">5I", payload[13:33]), (500, 0, 100, 100, 65535))
+        events = Instruction.DFMInstruction(Enums.DARKSTATE.OFF, PR10())
+        self.assertEqual(COMM.ParadigmInstructionPayload(events, 1, False)[3], 0)
 
 
 class Versions(unittest.TestCase):
@@ -187,8 +217,8 @@ class Records(unittest.TestCase):
 
     def test_data_line_matches_header(self):
         columns = len((StatusPacket.DATA_COLUMNS + "," + StatusPacket.PARADIGM_COLUMNS + ","
-                       + StatusPacket.BASELINE_COLUMNS).split(","))
-        self.assertEqual(columns, 102)
+                       + StatusPacket.BASELINE_SET_COLUMN).split(","))
+        self.assertEqual(columns, 91)
         v4 = self.Parse(Record())
         v4.interval, v4.cycle, v4.paradigmName, v4.activationTotals = 0, 2, "PR10", [5] * 12
         line = v4.GetDataBufferPrintPacket().rstrip("\n").split(",")
@@ -196,9 +226,9 @@ class Records(unittest.TestCase):
         tail = line[len(StatusPacket.DATA_COLUMNS.split(",")):]
         self.assertEqual(tail[:4], ["1", "2", "PR10", "A"])
         self.assertEqual(tail[3 + 12 + 12], "10")
-        self.assertEqual(set(line[-12:]), {"NA"})
-        v4.baseline = tuple(range(20, 32))
-        self.assertEqual(v4.GetDataBufferPrintPacket().rstrip("\n").split(",")[-12:], [str(v) for v in range(20, 32)])
+        self.assertEqual(line[-1], "NA")
+        v4.baseline, v4.baselineSet = tuple(range(20, 32)), 3
+        self.assertEqual(v4.GetDataBufferPrintPacket().rstrip("\n").split(",")[-1], "3")
         old = StatusPacket.StatusPacket(1, 5, Enums.DFMTYPE.PLETCHERV3)
         oldLine = old.GetDataBufferPrintPacket().rstrip("\n").split(",")
         self.assertEqual(len(oldLine), columns)

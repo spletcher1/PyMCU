@@ -94,6 +94,23 @@ Add this line to the end of `~/.config/labwc/autostart`:
 
 Replace `flic` with the actual user name.
 
+**Kiosk login session.** The Pi normally logs in to the desktop session (`rpd-labwc`), which starts the desktop and taskbar before the app, so they show for a few seconds at boot. `mcu-config.py` installs a session without them instead:
+
+- `/usr/share/wayland-sessions/pymcu-kiosk.desktop` runs `scripts/labwc-kiosk.sh`: the Pi's `labwc-pi` without `-m`, so labwc reads only `~/.config/labwc/` and skips the system autostart (pcmanfm desktop, wf-panel-pi, kanshi).
+- `/etc/lightdm/lightdm.conf`, under `[Seat:*]`: `autologin-session=pymcu-kiosk` (backed up as `lightdm.conf.mcu-config.bak`).
+- `~/.config/labwc/autostart` starts what the kiosk still needs, in this order:
+
+```
+swaybg -c '#000000' -m center -i /home/flic/PyMCU/images/MCU.png &
+kanshi &
+swayidle -w timeout 60 'wlopm --off \*' resume 'wlopm --on \*' &
+/home/flic/PyMCU/RunMCU.sh &
+```
+
+`swaybg` draws the boot splash image as the background, centered on black as Plymouth draws it, so the screen goes from the splash straight to the app. `kanshi` applies the screen orientation (section 6). Without the desktop nothing mounts USB sticks, so the app does it (section 5). With no taskbar there is no on-screen keyboard button; nothing in the app needs typing.
+
+To get the desktop back for maintenance, set `autologin-session=rpd-labwc` and reboot. In the desktop session `kanshi` runs twice, harmlessly.
+
 ## 4. Screen blanking
 
 The screen turns off after 60 seconds idle and wakes on touch. Turn on screen blanking in raspi-config (Display Options), which adds a `swayidle` line to `~/.config/labwc/autostart`. Then change its timeout from 600 to 60:
@@ -109,6 +126,8 @@ This replaces the `[idle]` section of the old `wayfire.ini`. Keep `myapp.showFul
 ## 5. USB drives and updates
 
 USB drives mount automatically at `/media/<user>/<label>`, with no pop-up. The app copies data there and unmounts the drive when a copy succeeds.
+
+In the kiosk session (section 3) the app mounts sticks itself: once a second it looks for USB disks in `/sys/block` with nothing mounted and runs `udisksctl mount` on each new one, once per insertion, so a stick it unmounted after a copy stays unmounted. udisks2's polkit rules let the logged-in user mount removable drives without a password. The pcmanfm settings below are for the desktop session; in it both may try, and the second just fails.
 
 Create `~/.config/pcmanfm/default/pcmanfm.conf` from `/etc/xdg/pcmanfm/default/pcmanfm.conf` and set, under `[volume]`:
 
@@ -129,8 +148,9 @@ The app needs no `/home/pi` or `/media/pi` symlinks:
 **How the app handles USB (3.5.0).**
 
 - **Detection:** once a second the app checks which drives are actually mounted. Plugging other USB devices (keyboard, hub) in or out no longer changes the buttons. A folder left behind by a stick pulled without unmounting is ignored.
+- **Unreadable stick:** a stick still not mounted 10 s after it is plugged in gets "USB drive detected but not readable. Try a black USB 2.0 port." in the status bar. Some sticks stall when read at USB 3.0 speed in the Pi 5's blue ports and work in the black ones.
 - **Locking:** **Export Data**, **Get (USB)** (on the Programs → Custom page) and **Update MCU** are enabled only with a drive present, and stay locked while a program runs or a copy is in progress.
-- **Export Data:** cancelling leaves the stick mounted. After a successful copy the app flushes the data and unmounts, and says so only if the unmount worked. A failed copy shows the reason (for example "No space left on device") and leaves the stick mounted for a retry. Files are copied without permission bits, so FAT-formatted sticks work.
+- **Export Data:** cancelling leaves the stick mounted. Files are flushed to the stick as they are copied, so the progress (in MB) shows what the stick really holds and the screen stays responsive; screen blanking is paused during the copy. After a successful copy the app unmounts, and says so only if the unmount worked. A failed copy shows the reason (for example "No space left on device") and leaves the stick mounted for a retry. Files are copied without permission bits, so FAT-formatted sticks work.
 - **Programs:** `.txt` files are found in any letter case (`PROGRAM.TXT`). Files saved on Windows with characters such as `°` or `µ` preview instead of crashing the app.
 
 **Which drive is used.** Export Data and Get (USB) use the first drive, in name order, that has their folder at the top level. Drives without that folder are ignored, so an unrelated second stick does no harm.
@@ -187,7 +207,7 @@ Apply with `kill -HUP $(pgrep -x labwc)` or a reboot. Volume, screenshot, lock (
 
 **Cursor.** When the hostname contains `MCU`, `main()` in `MainViewModel.py` sets a blank cursor, so no pointer shows even before the first touch. A plugged-in mouse also shows no pointer over the app.
 
-**Screen size.** The window is laid out for the 800x480 touch display and fixed at that size in `Mainwindow.ui`. When the hostname contains `MCU` and the screen is bigger, `main()` starts the app again with Qt's `QT_SCALE_FACTOR` set to the largest quarter step at which the layout fits, which scales widgets, fonts, style sheets, dialogs and the plot together. On the 1280x720 Touch Display 2 that is 1.5, so the app shows as 1200x720 with a 40 px margin at each side. A factor already in the environment is kept, so `export QT_SCALE_FACTOR=1` in `RunMCU.sh` turns scaling off, and `QT_SCALE_FACTOR=1.5` previews the Touch Display 2 layout on any machine.
+**Screen size.** The window is laid out for the 800x480 touch display and fixed at that size in `Mainwindow.ui`. When the hostname contains `MCU` and the screen is bigger, `main()` sets Qt's `QT_SCALE_FACTOR` to the largest quarter step at which the layout fits, which scales widgets, fonts, style sheets, dialogs and the plot together. The screen size comes from the kernel (`/sys/class/drm/*/modes`, long side as width) before Qt starts; only when that fails (no or several displays connected) does the app measure the screen through Qt and start itself again with the factor set. On the 1280x720 Touch Display 2 that is 1.5, so the app shows as 1200x720 with a 40 px margin at each side. A factor already in the environment is kept, so `export QT_SCALE_FACTOR=1` in `RunMCU.sh` turns scaling off, and `QT_SCALE_FACTOR=1.5` previews the Touch Display 2 layout on any machine.
 
 **Touch Display 2 orientation.** The Touch Display 2 is a portrait panel (720x1280). For landscape, set Orientation to Right (or Left, depending on which way the display is mounted) in the desktop's Screen Configuration tool, which keeps the setting for later logins. The Wayland compositor applies this rotation, so it is not in effect during boot: see the rotated splash note in section 7.
 
@@ -272,9 +292,9 @@ Confirmed on 9 Oct 2026 on a Pi 5: all Python imports load, and `RunMCU.sh` star
 - [ ] `sudo scripts/mcu-config.py <profile> --check` reports nothing to change
 - [ ] `/dev/ttyAMA0` and `/dev/rtc0` both exist (Pi 4: needs the `disable-bt` and `i2c-rtc` overlays)
 - [ ] About box shows the right model (P4 or P5) and the clock, not "no RTC found"
-- [ ] App opens full screen at login, with no pointer
+- [ ] App opens full screen at login, with no pointer; between the boot splash and the app only the splash image shows (no desktop or taskbar)
 - [ ] Screen blanks after 60 s idle and wakes on touch, with the app in front
-- [ ] A USB stick mounts under `/media/<user>/` with no pop-up
+- [ ] A USB stick mounts under `/media/<user>/` with no pop-up (in the kiosk session the app mounts it)
 - [ ] Copy data to USB, then remove it once the app reports it unmounted
 - [ ] Desktop behind the app is black with no icons; taskbar shows no ejecter, updater or notifications
 - [ ] With a USB keyboard, Ctrl+Alt+T, Super, Alt+F4 and Alt+Tab do nothing over the app
@@ -288,3 +308,4 @@ Open items:
 
 - `notify=false` was set from the panel's config keys. If notifications still appear, turn them off in the taskbar's Preferences.
 - Automount was turned on in the config but not yet tested with a real stick.
+- The kiosk session and the app's own USB mounting (Dec 2026) not yet tested after a reboot.

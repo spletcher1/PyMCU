@@ -12,8 +12,8 @@ sets up the files of the user who ran sudo (run without sudo, it calls sudo itse
 Every setting from the guide is reported as ok, fixed, added or disabled; --check reports without
 changing anything. Covered: config.txt and cmdline.txt, /etc/modules, the serial console and
 Bluetooth services, the user's groups, the uv environment (and that the app's sensor library loads,
-which on a Pi 4 needs rpi-lgpio), labwc autostart (app and screen blanking), pcmanfm USB and desktop
-settings, the taskbar, labwc keyboard shortcuts, screen orientation (a kanshi profile for the
+which on a Pi 4 needs rpi-lgpio), labwc autostart (app, screen blanking, kanshi and the splash image as background), the kiosk login
+session without the desktop, pcmanfm USB and desktop settings (for the desktop session), the taskbar, labwc keyboard shortcuts, screen orientation (a kanshi profile for the
 connected display in every config kanshi reads, and any wlr-randr rotation in an autostart file
 disabled), hwclock and sudoers, the Plymouth boot splash, and on a Pi 4 the touch display's
 drivers in the initramfs so the splash shows. The splash goes into the boot images of both the
@@ -67,10 +67,18 @@ ROTATION_RE = re.compile(r"\bwlr-randr\b.*--transform")
 # kanshi -c FILE or --config FILE: that kanshi reads FILE instead of ~/.config/kanshi/config.
 KANSHI_CONFIG_RE = re.compile(r"\bkanshi\b.*?\s(?:-c|--config)(?:\s+|=)\"?([^\"\s&;]+)")
 XDG_PCMANFM = "/etc/xdg/pcmanfm/default"
+LIGHTDM_CONF = "/etc/lightdm/lightdm.conf"
+KIOSK_SESSION = "pymcu-kiosk"
+KIOSK_SESSION_FILE = "/usr/share/wayland-sessions/" + KIOSK_SESSION + ".desktop"
 
 GROUPS = ["gpio", "i2c", "dialout"]
 QUIET_BOOT = ["logo.nologo", "vt.global_cursor_default=0", "loglevel=3"]
 SWAYIDLE_LINE = "swayidle -w timeout 60 'wlopm --off \\*' resume 'wlopm --on \\*' &"
+# The kiosk session runs only the user's autostart, so it starts these too: kanshi for the screen
+# orientation, and the boot splash image as the background, so the screen goes from the splash
+# straight to the app. Centered and unscaled on black, as the Plymouth theme draws it.
+KANSHI_LINE = "kanshi &"
+BACKGROUND_LINE = "swaybg -c '#000000' -m center -i " + os.path.join(APP_DIR, "images", "MCU.png") + " &"
 KEYBINDS = [
     ("C-A-t", '<keybind key="C-A-t"><action name="None" /></keybind>'),
     ("W-Return", '<keybind key="W-Return"><action name="None" /></keybind>'),
@@ -536,11 +544,21 @@ def CheckAppEnvironment(rep, home, user):
         rep.change("fixed", "RunMCU.sh made executable")
         if not rep.check:
             os.chmod(script, 0o755)
-    for tool in ("swayidle", "wlopm"):
+    kiosk = os.path.join(APP_DIR, "scripts", "labwc-kiosk.sh")
+    if os.name == "nt" or os.access(kiosk, os.X_OK):
+        rep.ok("labwc-kiosk.sh is executable")
+    else:
+        rep.change("fixed", "labwc-kiosk.sh made executable")
+        if not rep.check:
+            os.chmod(kiosk, 0o755)
+    # Screen blanking, and for the kiosk session: the background image, screen orientation and the
+    # app's USB mounting (udisksctl, from udisks2).
+    for tool, package in (("swayidle", "swayidle"), ("wlopm", "wlopm"), ("swaybg", "swaybg"),
+                          ("kanshi", "kanshi"), ("udisksctl", "udisks2")):
         if PREFIX or shutil.which(tool):
             rep.ok(tool + (" (not checked in test mode)" if PREFIX else " installed"))
         else:
-            rep.warn(tool + " not installed: sudo apt install " + tool)
+            rep.warn(tool + " not installed: sudo apt install " + package)
 
 
 def CheckSensorLibrary(rep, uv, as_user):
@@ -592,6 +610,20 @@ def CheckAutostart(rep, home, user):
         rep.change("added", SWAYIDLE_LINE)
         lines.insert(0, SWAYIDLE_LINE)
         changed = True
+    # Inserted at the top in this order, so the background is drawn first and kanshi turns the
+    # display before the app starts.
+    for command, line in (("kanshi", KANSHI_LINE), ("swaybg", BACKGROUND_LINE)):
+        found = [i for i, l in enumerate(lines) if l.strip().startswith(command) and not l.strip().startswith("#")]
+        if found and (command == "kanshi" or lines[found[-1]].strip() == line):
+            rep.ok(lines[found[-1]].strip())
+        elif found:
+            rep.change("fixed", line + "  (was " + lines[found[-1]].strip() + ")")
+            lines[found[-1]] = line
+            changed = True
+        else:
+            rep.change("added", line)
+            lines.insert(0, line)
+            changed = True
     if changed and not rep.check:
         WriteUser(path, "\n".join(lines) + "\n", user)
 
@@ -607,6 +639,40 @@ def CheckDesktop(rep, home, user):
     rep.section("Taskbar  (~/.config/wf-panel-pi/wf-panel-pi.ini)")
     ApplyIni(rep, os.path.join(home, ".config", "wf-panel-pi", "wf-panel-pi.ini"), "panel", PANEL,
              "/etc/xdg/wf-panel-pi/wf-panel-pi.ini", user, "wf-panel-pi.ini [panel]")
+
+
+def CheckKioskSession(rep):
+    """Logs in to a labwc session without the desktop, so only the boot splash image shows before
+    the app. The desktop's USB automount is then not running; the app mounts sticks itself."""
+    rep.section("Kiosk login session  (" + KIOSK_SESSION_FILE + ", " + LIGHTDM_CONF + ")")
+    session = ("[Desktop Entry]\n"
+               "Name=PyMCU kiosk\n"
+               "Comment=labwc with only the PyMCU app, no desktop or taskbar\n"
+               "Exec=" + os.path.join(APP_DIR, "scripts", "labwc-kiosk.sh") + "\n"
+               "Type=Application\n"
+               "DesktopNames=labwc;wlroots\n")
+    current = ReadText(KIOSK_SESSION_FILE)
+    if current == session:
+        rep.ok(KIOSK_SESSION_FILE)
+    else:
+        rep.change("fixed" if current else "added", KIOSK_SESSION_FILE)
+        if not rep.check:
+            WriteSystem(KIOSK_SESSION_FILE, session, mode=0o644)
+        rep.reboot = True
+    text = ReadText(LIGHTDM_CONF)
+    if text is None:
+        rep.fail(LIGHTDM_CONF + " not found; set autologin-session=" + KIOSK_SESSION + " by hand")
+        return
+    new, results = SetIniKeys(text, "Seat:*", {"autologin-session": KIOSK_SESSION})
+    for status, msg in results:
+        if status == "ok":
+            rep.ok("[Seat:*] " + msg)
+        else:
+            rep.change(status, "[Seat:*] " + msg)
+    if new != text:
+        if not rep.check:
+            WriteSystem(LIGHTDM_CONF, new, backup=True)
+        rep.reboot = True
 
 
 def CheckKeybinds(rep, home, user):
@@ -1011,6 +1077,7 @@ def main():
     CheckAppEnvironment(rep, home, user)
     CheckAutostart(rep, home, user)
     CheckDesktop(rep, home, user)
+    CheckKioskSession(rep)
     CheckKeybinds(rep, home, user)
     CheckOrientation(prof, rep, home, user)
     CheckOtherRotation(prof, rep, home, user)
@@ -1021,7 +1088,7 @@ def main():
     print("\nSummary: {} ok, {} {}, {} warnings, {} failed".format(
         rep.oks, rep.changes, "would change" if args.check else "changed", rep.warnings, rep.failures))
     if rep.reboot:
-        print("Reboot to apply the config.txt, cmdline.txt, group or splash changes." if not args.check
+        print("Reboot to apply the config.txt, cmdline.txt, group, splash or login session changes." if not args.check
               else "A reboot will be needed after these changes.")
     if rep.failures:
         sys.exit(2)

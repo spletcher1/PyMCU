@@ -37,9 +37,14 @@ class NewFormat(unittest.TestCase):
     def test_example_file(self):
         program, ok = LoadFile("ParadigmExamples.txt")
         self.assertTrue(ok, program.loadError)
-        self.assertEqual(len(program.theParadigms), 6)
+        self.assertEqual(len(program.theParadigms), 9)
+        p = program.theParadigms
+        self.assertEqual([p[n].countsContact for n in ("pr", "prexp", "fr5s", "pr10", "fr5")],
+                         [True, True, True, False, False])
+        self.assertEqual(p["pr"].SettingsWords(), [500, 0, 100, 100, 65535])
+        self.assertEqual(p["fr5s"].SettingsWords()[:2], [500, 500])
         dfm5 = program.theInstructionSets[5]
-        self.assertEqual([i.paradigm.name for i in dfm5.instructions], ["Closed", "PR10"])
+        self.assertEqual([i.paradigm.name for i in dfm5.instructions], ["Closed", "PR"])
         self.assertEqual(dfm5.instructions[1].elapsedStart, datetime.timedelta(minutes=30))
         self.assertEqual(list(dfm5.instructions[0].optoValues[:2]), [20, Instruction.OFF])
         self.assertEqual(program.theInstructionSets[1].instructions[0].optoValues[0], Instruction.ON)
@@ -51,6 +56,33 @@ class NewFormat(unittest.TestCase):
         self.assertTrue(ok, program.loadError)
         self.assertIn(") A, Dark, " + WELLS + ", 10 min\n", program.GetProgramDescription())
 
+    def test_description_keeps_the_program_thresholds_after_a_baseline(self):
+        # A recording's Baselines change the Thresholds sent, not the Program, so the next recording
+        # with the same Program loaded writes the Program's thresholds to its Program.txt.
+        program, ok = Load("[Paradigm A]\nType: OpenLoop\n[DFM]\nID: 1\nInterval: A, Dark, {}, 10".format(WELLS))
+        self.assertTrue(ok, program.loadError)
+        instruction = program.theInstructionSets[1].instructions[0]
+        instruction.SetBaseline([10] * 12)
+        self.assertEqual(list(instruction.adjustedThresholds[:2]), [30, Instruction.OFF])
+        self.assertIn(") A, Dark, " + WELLS + ", 10 min\n", program.GetProgramDescription())
+
+    def test_circadian_description_lists_every_interval_at_its_clock_time(self):
+        # Circadian Intervals run on the time of day. At 14:00 Interval 2 (10:00 to midnight) is
+        # running, though it starts 10 h after midnight and the recording lasts 6 h from 13:45.
+        lines = ["[Paradigm A]", "Type: OpenLoop", "[Paradigm B]", "Type: OpenLoop", "[DFM]", "ID: 1",
+                 "ProgramType: Circadian", "Interval: A, Lit, {}, 600".format(WELLS),
+                 "Interval: B, Dark, {}, 840".format(WELLS)]
+        program, ok = Load("\n".join(lines))
+        self.assertTrue(ok, program.loadError)
+        program.startTime = datetime.datetime(2026, 3, 2, 13, 45)
+        program.experimentDuration = datetime.timedelta(hours=6)
+        _, index, cycle = program.theInstructionSets[1].GetPosition(
+            datetime.datetime(2026, 3, 2, 14, 0), program.startTime)
+        self.assertEqual((index, cycle), (1, 1))
+        text = program.GetProgramDescription()
+        self.assertIn("(03/02/2026 00:00:00) A, Lit, " + WELLS + ", 600 min\n", text)
+        self.assertIn("(03/02/2026 10:00:00) B, Dark, " + WELLS + ", 840 min\n", text)
+
     def test_defaults(self):
         program, ok = Load("""
 [Paradigm A]
@@ -59,17 +91,108 @@ ActivationMs: 500
 Step: 10
 [Paradigm B]
 Type: ProgressiveRatio
+Counter: Events
 ActivationMs: 500
 Series: exponential
+[Paradigm E]
+Type: ProgressiveRatio
+Counter: Events
+ActivationMs: 500
+Step: 10
 [DFM]
 ID: 1
 Interval: A, Lit, {}, 10
 """.format(WELLS))
         self.assertTrue(ok, program.loadError)
-        a, b = program.theParadigms["a"], program.theParadigms["b"]
+        a, b, e = program.theParadigms["a"], program.theParadigms["b"], program.theParadigms["e"]
         self.assertEqual((a.frequency, a.pulseWidth, a.eventGapMs, a.acclimation), (40, 8, 100, 0))
-        self.assertEqual(a.SettingsWords(), [500, 0, 1, 10, 65535])
+        # Without a Counter, a ratio Paradigm counts ms of contact: Step 10 is 10 ms, FirstRequirement
+        # defaults to 10 ms and Cap to 655350 ms, sent in the DFM's 10 ms units.
+        self.assertTrue(a.countsContact)
+        self.assertEqual((a.Get("FirstRequirement"), a.Get("Cap")), (10, 655350))
+        self.assertEqual(a.SettingsWords(), [500, 0, 1, 1, 65535])
+        self.assertEqual(a.InstructionFlags(), Paradigm.INSTRUCTION_COUNT_CONTACT)
+        # Counter: Events keeps the Event defaults.
         self.assertEqual(b.SettingsWords(), [500, 1, 5000, 200, 65535])
+        self.assertEqual((e.countsContact, e.SettingsWords(), e.InstructionFlags()), (False, [500, 0, 1, 10, 65535], 0))
+
+    def test_contact_counter(self):
+        program, ok = Load("""
+[Paradigm C]
+Type: ProgressiveRatio
+Counter: Contact
+ActivationMs: 500
+FirstRequirement: 1000
+Step: 1000
+[Paradigm D]
+Type: ProgressiveRatio
+Counter: contact
+ActivationMs: 500
+Step: 20
+[Paradigm X]
+Type: ProgressiveRatio
+Counter: Contact
+ActivationMs: 500
+Series: Exponential
+Scale: 5000
+[Paradigm F]
+Type: FixedRatio
+Counter: Contact
+ActivationMs: 500
+Ratio: 2000
+[Paradigm E]
+Type: ProgressiveRatio
+Counter: Events
+ActivationMs: 500
+Step: 5
+[DFM]
+ID: 1
+Interval: C, Lit, {}, 10
+""".format(WELLS))
+        self.assertTrue(ok, program.loadError)
+        p = program.theParadigms
+        self.assertTrue(p["c"].countsContact)
+        # The DFM gets the ms of contact in its 10 ms units.
+        self.assertEqual(p["c"].SettingsWords(), [500, 0, 100, 100, 65535])
+        # Defaults: FirstRequirement 10 ms, Cap 655350 ms.
+        self.assertEqual((p["d"].Get("FirstRequirement"), p["d"].Get("Cap")), (10, 655350))
+        self.assertEqual(p["d"].SettingsWords(), [500, 0, 1, 2, 65535])
+        self.assertEqual(p["x"].SettingsWords(), [500, 1, 500000, 200, 65535])
+        self.assertEqual(p["f"].SettingsWords(), [500, 200, 0, 0, 0])
+        self.assertEqual((p["e"].countsContact, p["e"].SettingsWords()), (False, [500, 0, 1, 5, 65535]))
+        self.assertIn("ActivationMs 500 ms, Counter Contact, Series Arithmetic, FirstRequirement 1000 ms, "
+                      "Step 1000 ms, Cap 655350 ms", p["c"].Describe())
+        # Counter is always written, so Program.txt says which a ratio Paradigm counted; files
+        # written before 4.0.1 have none and counted Events.
+        self.assertIn("ActivationMs 500 ms, Counter Events, Series Arithmetic, FirstRequirement 1, Step 5, Cap 65535,",
+                      p["e"].Describe())
+
+    def test_contact_counter_errors(self):
+        pr = "[Paradigm A]\nType: ProgressiveRatio\nActivationMs: 5\n"
+        self.ExpectError("[Paradigm A]\nType: ClosedLoop\nCounter: Contact", 3, "ClosedLoop Paradigms don't use Counter")
+        self.ExpectError(pr + "Counter: Licks\nStep: 10", 4, "Counter must be Events or Contact")
+        self.ExpectError(pr + "Counter: Contact\nStep: 1005", 5, "must be a multiple of 10")
+        self.ExpectError(pr + "Counter: Contact\nStep: 700000", 5, "655350")
+        self.ExpectError(pr + "Counter: Events\nStep: 70000", 5, "Step must be from 0 to 65535, not 70000")
+        self.ExpectError("[Paradigm A]\nType: FixedRatio\nActivationMs: 5\nCounter: Contact\nRatio: 5", 5,
+                         "must be a multiple of 10")
+        # A Program written for Events, from before Contact was the default, is caught and told why.
+        self.ExpectError(pr + "Step: 5", 4, "Step is in ms of contact (Counter: Contact, the default)")
+        self.ExpectError(pr + "Step: 5", 4, "add 'Counter: Events'")
+        self.ExpectError("[Paradigm A]\nType: FixedRatio\nActivationMs: 5\nRatio: 3", 4, "add 'Counter: Events'")
+        # Exponential's Scale of 5 is Events; in ms of contact it has to be given.
+        self.ExpectError(pr + "Series: Exponential", 1, "Scale is ms of contact and has no default")
+
+    def test_only_ratio_paradigms_have_a_counter(self):
+        # A ratio Paradigm counts Contact unless it says Events, however it was built; other types
+        # have no Counter and never send the Contact flag.
+        pr = Paradigm.Paradigm("X", Paradigm.ParadigmType.PROGRESSIVERATIO)
+        self.assertEqual((pr.countsContact, pr.InstructionFlags()), (True, Paradigm.INSTRUCTION_COUNT_CONTACT))
+        del pr.settings["Counter"]
+        self.assertTrue(pr.countsContact)
+        for paradigmType in (Paradigm.ParadigmType.CLOSEDLOOP, Paradigm.ParadigmType.FIXEDINTERVAL):
+            other = Paradigm.Paradigm("Y", paradigmType)
+            self.assertEqual((other.countsContact, other.InstructionFlags()), (False, 0))
 
     def ExpectError(self, text, line, fragment):
         program, ok = Load(text)
@@ -82,7 +205,7 @@ Interval: A, Lit, {}, 10
         self.ExpectError("[Paradigm A]\nType: ClosedLoop\nHoldMs: 5\nStep: 3", 4, "ClosedLoop Paradigms don't use Step")
         self.ExpectError("[Paradigm A]\nType: ClosedLoop\nColour: red", 3, "Unknown setting 'Colour'")
         self.ExpectError("[Paradigm A]\nType: FixedRatio\nActivationMs: 5", 1, "needs Ratio")
-        self.ExpectError("[Paradigm A]\nType: ProgressiveRatio\nActivationMs: 5\nStep: 1\nScale: 3", 5,
+        self.ExpectError("[Paradigm A]\nType: ProgressiveRatio\nActivationMs: 5\nStep: 1000\nScale: 3", 5,
                          "Scale is only for the Exponential Series")
         self.ExpectError("[Paradigm A]\nType: ClosedLoop\nFrequency: 100\nPulseWidth: 10", 4, "shorter than one period")
         self.ExpectError("[Paradigm A]\nType: Sometimes", 2, "Unknown Type 'Sometimes'")
@@ -201,9 +324,37 @@ class Timing(unittest.TestCase):
 
     def test_firmware_needed(self):
         program, ok = LoadFile("ParadigmExamples.txt")
+        self.assertTrue(ok, program.loadError)
         self.assertEqual(program.FirmwareNeeded(2), [])
-        self.assertEqual(program.FirmwareNeeded(5), ["the ProgressiveRatio Paradigm type needs firmware 4.0.0"])
-        self.assertEqual(program.FirmwareNeeded(6), ["the FixedRatio Paradigm type needs firmware 4.0.0"])
+        # DFMs 5 to 7 count contact, the default, which needs 4.0.1; DFM 8 counts Events, which
+        # run on 4.0.0; DFM 6 does both.
+        contact = "counting contact (Counter: Contact, the {} default) needs firmware 4.0.1; with 'Counter: Events' it runs on 4.0.0"
+        pr, fr = contact.format("ProgressiveRatio"), contact.format("FixedRatio")
+        self.assertEqual(program.FirmwareNeeded(5), [pr])
+        self.assertEqual(program.FirmwareNeeded(6), [fr, "the FixedRatio Paradigm type needs firmware 4.0.0"])
+        self.assertEqual(program.FirmwareNeeded(8), ["the ProgressiveRatio Paradigm type needs firmware 4.0.0"])
+        for dfm, reasons in ((5, [pr]), (6, [fr]), (7, [pr]), (8, [])):
+            self.assertEqual(program.FirmwareNeeded(dfm, (4, 0, 0)), reasons, dfm)
+            self.assertEqual(program.FirmwareNeeded(dfm, (4, 0, 1)), [], dfm)
+
+    def test_schedule_examples(self):
+        # Each program type, keep-state across a threshold change, Adaptive and the Environmental Monitor.
+        program, ok = LoadFile("ScheduleExamples.txt")
+        self.assertTrue(ok, program.loadError)
+        types = {d: program.theInstructionSets[d].instructionSetType for d in (1, 2, 3, 4)}
+        self.assertEqual(types, {1: Enums.INSTRUCTIONSETTYPE.REPEATING, 2: Enums.INSTRUCTIONSETTYPE.CIRCADIAN,
+                                 3: Enums.INSTRUCTIONSETTYPE.CONSTANT, 4: Enums.INSTRUCTIONSETTYPE.LINEAR})
+        self.assertEqual(program.AdaptiveSettings(), (5.0, 50))
+        circadian = program.theInstructionSets[2]
+        start = datetime.datetime(2026, 3, 2, 13, 45)
+        self.assertEqual([circadian.GetPosition(datetime.datetime(2026, 3, 3, h), start)[1:] for h in (3, 8, 20)],
+                         [(0, 2), (1, 2), (2, 2)])
+        dfm4 = program.theInstructionSets[4].instructions
+        self.assertEqual([i.paradigm.name for i in dfm4], ["PR", "PR"])
+        self.assertEqual([i.optoValues[0] for i in dfm4], [20, 30])
+        self.assertEqual(program.theInstructionSets[99].instructionSetType, Enums.INSTRUCTIONSETTYPE.CIRCADIAN)
+        self.assertEqual(program.FirmwareNeeded(4, (4, 0, 0))[0][:16], "counting contact")
+        self.assertEqual(program.FirmwareNeeded(1, (1, 0, 5)), [])
         # Firmware 1.0.5 also can't take NonFeeding or times above 65535 ms; 2.0.1 can.
         program, ok = Load("[Paradigm NF]\nType: NonFeeding\nOnDelayMs: 500\n[DFM]\nID: 1\nInterval: NF, Lit, {}, 10".format(WELLS))
         self.assertTrue(ok, program.loadError)
