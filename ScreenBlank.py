@@ -50,12 +50,31 @@ def SetSeconds(seconds):
         return "Can't write " + AUTOSTART + ": " + str(e)
 
     # Apply now: replace the running swayidle (it inherits the app's Wayland session).
+    error = _Restart(seconds)
+    return "Saved, but " + error if error else None
+
+
+def Pause():
+    """Keeps the screen on, e.g. during a long USB copy, until Resume()."""
+    _Stop()
+
+
+def Resume():
+    """Turns blanking back on with the saved time. Returns an error message, or None."""
+    return _Restart(ReadSeconds())
+
+
+def _Stop():
     subprocess.run(["pkill", "-u", str(os.getuid()), "-x", "swayidle"], capture_output=True)
+
+
+def _Restart(seconds):
+    _Stop()
     if seconds > 0:
         try:
             subprocess.Popen(["swayidle", "-w", "timeout", str(seconds), OFF_COMMAND, "resume", ON_COMMAND],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
         except OSError as e:
-            return "Saved, but swayidle didn't start: " + str(e)
+            return "swayidle didn't start: " + str(e)
     return None

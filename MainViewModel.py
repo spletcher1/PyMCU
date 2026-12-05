@@ -80,6 +80,19 @@ def GetUSBDrives():
             pass
     return sorted(drives)
 
+def GetUnmountedUSBDisks():
+    """USB storage disks the kernel has found (sda, sdb...) with nothing on them mounted. A stick
+    that stalls when read, as some do in the Pi's blue USB 3.0 ports, ends up like this: detected
+    but never mounted. Reads only /sys and /proc, so it never touches the stuck drive itself."""
+    try:
+        with open("/proc/mounts") as f:
+            mounted = [line.split()[0] for line in f]
+        disks = [d for d in os.listdir("/sys/block") if d.startswith("sd")]
+    except OSError:
+        return []
+    return [d for d in disks if "/usb" in os.path.realpath("/sys/block/"+d)
+            and not any(m.startswith("/dev/"+d) for m in mounted)]
+
 def GetUSBDrive(folder):
     """First attached USB drive that has the given top-level folder, or None.
     Drives without it (e.g. a second, unrelated stick) are ignored."""
@@ -206,6 +219,7 @@ class MyMainWindow(QtWidgets.QMainWindow):
         self.DFMButtons = {}
         self.UpdateProgramGUI()
         self.isUSBAttached=False
+        self.unmountedUSBDisks={}  # disk name -> time first seen unmounted, or None once warned about
         self.isCopyingData=False
         self.DisableButtons()
 
@@ -328,6 +342,18 @@ class MyMainWindow(QtWidgets.QMainWindow):
             self.isUSBAttached=isAttached
             self.StatusBar.showMessage("USB connected..." if isAttached else "USB removed...",2000)
             self.UpdateUSBButtons()
+        self.CheckUnreadableUSB()
+
+    def CheckUnreadableUSB(self):
+        # Auto-mounting takes a second or two; a USB disk still unmounted after 10 s isn't going
+        # to be, so say so once per insertion rather than leave the USB buttons silently greyed out.
+        now = time.monotonic()
+        disks = GetUnmountedUSBDisks()
+        self.unmountedUSBDisks = {d: self.unmountedUSBDisks.get(d, now) for d in disks}
+        for d, firstSeen in self.unmountedUSBDisks.items():
+            if firstSeen is not None and now-firstSeen >= 10:
+                self.unmountedUSBDisks[d] = None
+                self.StatusBar.showMessage("USB drive detected but not readable. Try a black USB 2.0 port.",15000)
 
     def UpdateUSBButtons(self):
         # USB actions need a drive and are locked while a program runs or data is copying.
@@ -866,6 +892,8 @@ class MyMainWindow(QtWidgets.QMainWindow):
 
         self.DisableButtons()
         self.isCopyingData=True
+        # Keep the screen on so the progress stays visible; a blank screen looks like a freeze.
+        ScreenBlank.Pause()
         try:
             self.GoToMessagesPage()
             self.StatusBar.showMessage("Copying data files...",120000)
@@ -883,8 +911,7 @@ class MyMainWindow(QtWidgets.QMainWindow):
                 self.theDFMGroup.NewMessage(0, datetime.datetime.today(), 0, "Copy failed! "+tmp.errorMessage, Enums.MESSAGETYPE.ERROR)
                 return
 
-            # Flush everything to the stick before saying it can be removed.
-            os.sync()
+            # The copy thread has already flushed everything to the stick, so this is quick.
             result = subprocess.run(["umount",drive],capture_output=True,text=True)
             if(result.returncode==0):
                 self.theDFMGroup.NewMessage(0, datetime.datetime.today(), 0, "Copying complete. USB unmounted.", Enums.MESSAGETYPE.ANNOTATION)
@@ -895,6 +922,7 @@ class MyMainWindow(QtWidgets.QMainWindow):
                 self.theDFMGroup.NewMessage(0, datetime.datetime.today(), 0, "Copying complete, but USB did not unmount: "+error, Enums.MESSAGETYPE.ERROR)
                 self.StatusBar.showMessage("Copy complete, but USB did not unmount. Wait, then remove it.",self.statusmessageduration)
         finally:
+            ScreenBlank.Resume()
             self.isMessageUpdateNeeded=True
             self.isCopyingData=False
             self.EnableButtons()
