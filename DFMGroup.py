@@ -509,7 +509,7 @@ class DFMGroup:
                 continue
             support = COMM.FirmwareSupport(d.firmwareVersion)
             if(support == Enums.FIRMWARESUPPORT.UNSUPPORTED and d.firmwareVersion != DFM.INITIAL_VERSION):
-                problems.append("DFM {} (firmware {}): reflash it with DFM firmware {}".format(
+                problems.append("DFM {} (firmware {}): reflash it with DFM firmware {}, then run Find DFM again".format(
                     ID, d.firmwareVersion, COMM.PARADIGM_FIRMWARE_TEXT))
                 continue
             if(support == Enums.FIRMWARESUPPORT.SWITCH_NEEDED):

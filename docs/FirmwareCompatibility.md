@@ -27,14 +27,14 @@ Firmware 4.0.2 is dual-mode: one build works with every MCU. Why it was done thi
 
 - **1.0.5 mode.** The board starts every power-up in 1.0.5 mode. It answers the version request with `1.9.0`, takes the 41-byte instruction of firmware 1.0.5, sends 56-byte records (up to 60 per reply) and replies 15 ms after a request. It runs the old instruction as the equivalent ClosedLoop or FixedInterval Paradigm, which lights the LEDs exactly as 1.0.5 does.
 - **On an older MCU.** PyMCU releases before 4.0.2 drive a board in 1.0.5 mode as a 1.0.5 board: the oldest never ask for the version, and the later ones read `1.9.0` as 1.0.5. Apart from that answer, the differences an MCU can notice are small (the firmware repo's `FIRMWARE_VERSIONS.md` lists them all): it releases records only when the next request is an ACK, it reports a full record store on the No Ack bit, and it holds 1,768 records (5.9 min) instead of 1,500.
-- **Paradigm mode.** PyMCU 4.0.2 sends a board that answers `1.9.0` the mode request (0xF6), right after it acknowledged a read or after a buffer reset (Find DFM sends one). The board drops the records it hasn't sent yet, usually none, and carries on its record counter. From then on it answers `4.0.2`, takes the Paradigm instruction, sends 127-byte records (up to 27 per reply), replies after 5 ms and holds 780 records (2.6 min).
+- **Paradigm mode.** PyMCU 4.0.2 sends a board that answers `1.9.0` the mode request (0xF6) when it reads the board's version: at Find DFM, and between reads when the board has restarted. The board drops the records it hasn't sent yet, at most one read's worth, and carries on its record counter. From then on it answers `4.0.2`, takes the Paradigm instruction, sends 127-byte records (up to 27 per reply), replies after 5 ms and holds 780 records (2.6 min).
 - **Until it switches,** PyMCU sends the board no instruction, and tries the switch again at each version read. After 3 tries (or 10 s) it posts one Error, `DFM 4 hasn't acknowledged its switch to Paradigm mode (3 tries over N s). Still trying.`, and a Notice when it succeeds, `DFM 4 acknowledged its switch to Paradigm mode after N s.`
 - **Back to 1.0.5 mode** only by switching the board off and on. **Moving a DFM from an MCU with PyMCU 4.0.2 to an older one, switch it off and on first:** an older MCU can't read Paradigm-mode records.
 - **A restart during a recording** puts the board back in 1.0.5 mode. PyMCU then gets 56-byte records from a board it read as 4.0.2, and posts a Notice: `DFM 4 sent 1.0.5 records, but its firmware was read as 4.0.2. Reading its version again.` It keeps the records, the version read switches the board back, and PyMCU sends it its instruction and Linkage again. The restart is reported as for any board. Records the DFM captured between the last acknowledgement and the switch are lost and show as a gap in `Index`; there are usually none.
 
 ## Refused firmware
 
-The test firmware 2.0.0, 2.0.1, 3.5.0 to 3.5.2, 4.0.0 and 4.0.1 ran only on lab test boards, and PyMCU 4.0.2 doesn't drive it, nor any other version it doesn't know. Such a board gets one Error message, `DFM 5 runs firmware 4.0.1, which this PyMCU doesn't drive. Reflash it with DFM firmware 4.0.2.`, and is then sent nothing and not read. The Compatibility Check lists it, `DFM 5 (firmware 4.0.1): reflash it with DFM firmware 4.0.2`, so no Program starts while it is connected. Reflash it with 4.0.2, or unplug it.
+The test firmware 2.0.0, 2.0.1, 3.5.0 to 3.5.2, 4.0.0 and 4.0.1 ran only on lab test boards, and PyMCU 4.0.2 doesn't drive it, nor any other version it doesn't know. Such a board gets one Error message, `DFM 5 runs firmware 4.0.1, which this PyMCU doesn't drive. Reflash it with DFM firmware 4.0.2, then run Find DFM again.`, and is then sent nothing and not read. The Compatibility Check lists it, `DFM 5 (firmware 4.0.1): reflash it with DFM firmware 4.0.2, then run Find DFM again`, so no Program starts while it is connected. Reflash it with 4.0.2 and run **Find DFM** again, or unplug it.
 
 ## What PyMCU refuses, and where you see it
 
@@ -62,7 +62,7 @@ None of these Programs has yet been checked on the bench with firmware 4.0.2. Th
 
 ## What the DFM page shows for each firmware
 
-- **Firmware.** `1.0.5` for a board that doesn't answer the version request (none of that generation do), `4.0.2` for a board in Paradigm mode, and `1.9.0` for a 4.0.2 board that hasn't switched yet.
+- **Firmware.** `1.0.5` for a board that doesn't answer the version request twice in a row (none of that generation do; one lost reply doesn't count), `4.0.2` for a board in Paradigm mode, and `1.9.0` for a 4.0.2 board that hasn't switched yet.
 - **Error boxes.** Firmware 1.0.5 reports a missed acknowledgement on bit 1, and has no Overflow bit: its page shows No Ack for bit 1 and hides bit 0. A 4.0.2 board in 1.0.5 mode shows the same, and reports a full record store as No Ack too. In Paradigm mode No Ack is bit 0 and Overflow bit 1. The other six boxes mean the same on both firmwares. On a 1.0.5 board the version request itself raises P Type once; PyMCU clears that one report, so a ticked P Type box is a real unknown command. From 4.0.2, DMA Rx also reports a receive overrun, after which the DFM recovers.
 - **Data file.** The same columns for both firmwares. The Paradigm columns (Interval, Cycle, Paradigm, phases, Activations, requirements) are filled only for records from 4.0.2 boards, and are `NA` for 1.0.5 boards.
 
@@ -80,7 +80,7 @@ None of these Programs has yet been checked on the bench with firmware 4.0.2. Th
 
 - Files written by PyMCU 4.0.0 before 10/16/2026 23:30 (development builds only) wrote missing values as empty fields instead of `NA`, and baseline records with an empty `Interval` instead of 0. Treat empty and `NA` the same, and treat an empty `Interval` at the start of a recording as 0.
 - PyMCU before 4.0.1 truncated a running mean at every record for the Starting baseline, instead of rounding the mean of the first 10 records, so a baseline could come out up to 2 counts low.
-- With firmware older than 4.0.0, a record doesn't carry the number of the instruction it ran, so `BaselineSet` takes the set of the last instruction the DFM acknowledged, which can be one read (up to 4 s) late. Its `Dark`, `OptoFreq` and `OptoPW` come from the record itself, as the DFM sent them.
+- With firmware 1.0.5, a record doesn't carry the number of the instruction it ran, so `BaselineSet` takes the set of the last instruction the DFM acknowledged, which can be one read (up to 4 s) late. Its `Dark`, `OptoFreq` and `OptoPW` come from the record itself, as the DFM sent them.
 
 `Program.txt` from earlier versions:
 

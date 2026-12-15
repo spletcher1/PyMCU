@@ -87,6 +87,13 @@ def Packet56(errorFlags=0, index=1):
     return sp
 
 
+def Packet127(errorFlags=0, index=1):
+    sp = StatusPacket.StatusPacket(0, 5, Enums.DFMTYPE.PLETCHERV3)
+    sp.ProcessStatusPacket(Record(index=index, errorFlags=errorFlags), datetime.datetime(2026, 1, 1),
+                           0, StatusPacket.V4_PACKET_SIZE)
+    return sp
+
+
 class Instructions(unittest.TestCase):
     def test_numbers_and_keeping_state(self):
         d = MakeDFM()
@@ -161,6 +168,31 @@ class Generations(unittest.TestCase):
             d.ReadFirmwareVersion()                       # not said again
             self.assertEqual(len([m for m in MESSAGES if "Reflash" in m.message]), 1)
 
+    def test_board_refused_on_its_first_read_gets_nothing(self):
+        # The version read at Find timed out, so the board was taken on; the first pass of a
+        # recording then reads a test build. Its waiting instruction and linkage stay unsent.
+        MESSAGES.clear()
+        d = DFM.DFM(5, Enums.DFMTYPE.PLETCHERV3, ProbeMP(b"4.0.1"))
+        d.status = Enums.CURRENTSTATUS.RECORDING
+        d.UpdateInstruction(ClosedLoop(), False, 0, 1)
+        d.isLinkageSetNeeded = True
+        d.isBufferResetNeeded = True
+        d.SendCommands()
+        self.assertEqual([c[0] for c in d.MP.calls], ["GetVersion"])
+        self.assertFalse(d.HasPendingCommands())
+        self.assertEqual(len([m for m in MESSAGES if "Reflash" in m.message]), 1)
+
+    def test_switch_counts_as_waiting(self):
+        # A board left in 1.0.5 mode is retried even when it isn't the DFM on screen and nothing
+        # else is waiting (DFMGroup._SendWaitingCommands).
+        d = MakeProbedDFM(COMM.MODE_1_0_5_VERSION)
+        d.isInstructionUpdateNeeded = d.isLinkageSetNeeded = d.isBufferResetNeeded = False
+        self.assertTrue(d.HasPendingCommands())
+        d.MP.version = b"4.0.2"
+        d.retryTime = 0.0
+        d.SendCommands()
+        self.assertFalse(d.HasPendingCommands())
+
     def test_board_in_1_0_5_mode_gets_nothing_until_it_switches(self):
         # The reader sends the mode request; a board that still says 1.9.0 didn't take it.
         MESSAGES.clear()
@@ -223,11 +255,14 @@ class Generations(unittest.TestCase):
         d.CheckStatusV3()
         self.assertEqual([c[0] for c in Sent(d)], ["SendInstructionDFMV1_0_5"])
 
-    def test_probe_error_masked_once_on_1_0_5(self):
+    def test_probe_errors_masked_on_1_0_5(self):
+        # Two unanswered requests 30 ms apart: their errors can fall in two records in a row.
         d = MakeProbedDFM(COMM.LEGACY_VERSION)
         d.UpdateReportedValues([Packet56(errorFlags=0x04, index=1)], False)
+        d.UpdateReportedValues([Packet56(errorFlags=0x04, index=2)], False)
         self.assertEqual(d.currentDFMErrors.GetStatus((2,)), Enums.REPORTEDERRORSTATUS.NEVER)
-        d.UpdateReportedValues([Packet56(errorFlags=0x04, index=2)], False)   # a real one shows
+        d.UpdateReportedValues([Packet56(index=3)], False)                    # a clean record ends it
+        d.UpdateReportedValues([Packet56(errorFlags=0x04, index=4)], False)   # a real one shows
         self.assertEqual(d.currentDFMErrors.GetStatus((2,)), Enums.REPORTEDERRORSTATUS.CURRENT)
         d.ReadFirmwareVersion()                                               # each probe sets it again
         self.assertTrue(d.maskProbeError)
@@ -421,8 +456,20 @@ class Integrity(unittest.TestCase):
         self.assertEqual(d.currentDFMErrors.GetStatus((1,)), Enums.REPORTEDERRORSTATUS.CURRENT)
         # In Paradigm mode bit 1 is an overflow, which loses nothing outside a recording.
         d = MakeProbedDFM(b"4.0.2")
-        d.UpdateReportedValues([Packet56(errorFlags=0x02, index=1)], False)
+        d.UpdateReportedValues([Packet127(errorFlags=0x02, index=1)], False)
         self.assertEqual(d.currentDFMErrors.GetStatus((1,)), Enums.REPORTEDERRORSTATUS.NEVER)
+
+    def test_restarted_board_error_bits_read_as_1_0_5(self):
+        # A Paradigm board that restarted sends 1.0.5 records until it is switched again: bit 1
+        # in them is No Ack, not an overflow that lost data.
+        MESSAGES.clear()
+        d = MakeProbedDFM(b"4.0.2")
+        d.UpdateReportedValues([Packet56(errorFlags=0x02, index=1)], True)
+        self.assertIs(d.currentDFMErrors.display, DFMErrors.ERROR_DISPLAY_1_0_5)
+        self.assertEqual([m.messageType for m in MESSAGES], [Enums.MESSAGETYPE.NOTICE])
+        self.assertIn("No Ack", MESSAGES[0].message)
+        d.UpdateReportedValues([Packet127(index=2)], True)
+        self.assertIs(d.currentDFMErrors.display, DFMErrors.ERROR_DISPLAY_PARADIGM)
 
 
 class FailingMP(FakeMP):
@@ -605,7 +652,7 @@ class Messages(unittest.TestCase):
         d = MakeProbedDFM(b"4.0.2")
         MESSAGES.clear()
         for index, flags in enumerate([0, 0x02, 0x02, 0x42, 0x00, 0x40], start=1):
-            d.UpdateReportedValues([Packet56(errorFlags=flags, index=index)], True)
+            d.UpdateReportedValues([Packet127(errorFlags=flags, index=index)], True)
         texts = Texts()
         self.assertEqual(len(texts), 3)
         self.assertIn("record buffer overflowed", texts[0])
@@ -671,7 +718,7 @@ class Compatibility(unittest.TestCase):
         for version in ("2.0.1", "3.5.2", "4.0.0", "4.0.1"):
             problems = self.Problems(version)
             self.assertEqual(len(problems), 2, version)    # both DFMs, whatever they run
-            self.assertEqual(problems[0], "DFM 2 (firmware {}): reflash it with DFM firmware 4.0.2".format(version))
+            self.assertEqual(problems[0], "DFM 2 (firmware {}): reflash it with DFM firmware 4.0.2, then run Find DFM again".format(version))
         problems = self.Problems("1.9.0")
         self.assertEqual(len(problems), 2)
         self.assertIn("hasn't switched to Paradigm mode", problems[0])

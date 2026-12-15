@@ -98,8 +98,12 @@ LEGACY_VERSION = b"1.0.5"
 # What firmware 4.0.2 and later answer in 1.0.5 mode. Older MCUs ignore it and treat the DFM as
 # 1.0.5; PyMCU sends the mode request.
 MODE_1_0_5_VERSION = b"1.9.0"
-# Version requests made when the replies come back garbled.
+# Version requests made when the replies come back garbled or missing.
 VERSION_ATTEMPTS = 3
+# Unanswered version requests before a DFM is taken to run firmware 1.0.5. One lost reply mustn't
+# do it: a 4.0.2 board in 1.0.5 mode sends the same records as 1.0.5, so nothing would show the
+# mistake, and the board would never be switched to Paradigm mode.
+LEGACY_SILENCES = 2
 
 
 def _Field(value, size):
@@ -274,15 +278,18 @@ class UARTCOMM:
         self._SendChecksummedRequest(ID, PARTIAL_ACK, lastIndex.to_bytes(4, "big"))
 
     def GetVersion(self, ID):
-        """The DFM's firmware version as bytes, LEGACY_VERSION if nothing answers (firmware 1.0.5
-        has no version request), or None if every reply was garbled. Only a garbled reply is asked
-        again: something answered, so the board isn't 1.0.5, which would log each request as an
-        unknown command."""
+        """The DFM's firmware version as bytes, LEGACY_VERSION if LEGACY_SILENCES requests go
+        unanswered (firmware 1.0.5 has no version request, and logs each one as an unknown
+        command), or None if no request got a readable reply."""
+        unanswered = 0
         for _ in range(VERSION_ATTEMPTS):
             self._SendRequest(ID, VERSION_REQUEST)
             result, reply = self._ReadFrame(VERSION_FRAME_SIZE, REPLY_TIMEOUT)
             if result == Enums.COBSRESULT.NOANSWER:
-                return LEGACY_VERSION
+                unanswered += 1
+                if unanswered >= LEGACY_SILENCES:
+                    return LEGACY_VERSION
+                continue
             if result == Enums.COBSRESULT.OKAY and FirmwareVersionTuple(reply):
                 return reply
         return None

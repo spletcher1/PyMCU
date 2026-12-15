@@ -58,10 +58,10 @@ def OldFrame(instruct, dfmID=5):
 
 
 def Record(dfmID=5, index=7, number=258, paradigmType=4, phases=0x001, wells=None, onMs=None, activations=None,
-           requirement=None, progress=None):
+           requirement=None, progress=None, errorFlags=0):
     """A 127-byte Status record laid out as firmware 4.0.2 sends it in Paradigm mode (PacketManager.h)."""
     wells = wells or [100 + w for w in range(12)]
-    body = bytes([dfmID, 0]) + struct.pack(">HBH", number, paradigmType, phases)
+    body = bytes([dfmID, errorFlags]) + struct.pack(">HBH", number, paradigmType, phases)
     body += struct.pack(">12H", *wells) + struct.pack(">HH", 512, 0x003)
     body += bytes(onMs or [w for w in range(12)])
     body += struct.pack(">12H", *(activations or [w * 2 for w in range(12)]))
@@ -350,11 +350,15 @@ class Reader(unittest.TestCase):
         replies[:] = [garbled, (Enums.COBSRESULT.OKAY, b"4\x00.0"), (Enums.COBSRESULT.OKAY, b"4.0.2")]
         self.assertEqual(comm.GetVersion(5), b"4.0.2")
         self.assertEqual(len(sent), 3)
-        # A 1.0.5 board never answers: asked once, as each request is an error on that board.
+        # A 1.0.5 board never answers: asked twice, as each request is an error on that board,
+        # but one lost reply mustn't make a 4.0.2 board in 1.0.5 mode pass for 1.0.5.
         sent.clear()
-        replies[:] = [(Enums.COBSRESULT.NOANSWER, b"")]
+        noAnswer = (Enums.COBSRESULT.NOANSWER, b"")
+        replies[:] = [noAnswer, noAnswer]
         self.assertEqual(comm.GetVersion(5), COMM.LEGACY_VERSION)
-        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(sent), 2)
+        replies[:] = [noAnswer, (Enums.COBSRESULT.OKAY, COMM.MODE_1_0_5_VERSION)]
+        self.assertEqual(comm.GetVersion(5), COMM.MODE_1_0_5_VERSION)
         replies[:] = [garbled] * COMM.VERSION_ATTEMPTS
         self.assertIsNone(comm.GetVersion(5))
 

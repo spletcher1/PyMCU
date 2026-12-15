@@ -276,7 +276,7 @@ simulate_recording.py
 Writes the data files of a simulated two-hour recording, as an MCU would,
 for testing analysis software such as pyflic without flies. Two DFMs (IDs 1
 and 2) run choice chambers under a progressive-ratio program with DFM
-firmware 4.0.0. A _truth folder beside the data lists every simulated
+firmware 4.0.2. A _truth folder beside the data lists every simulated
 feeding bout and light period, to check an analysis against.
 
 Usage:

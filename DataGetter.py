@@ -312,9 +312,11 @@ class DataGetter:
         whose version reply was lost, taken for 1.0.5), or the board restarted into 1.0.5 mode, so
         it is read again. Returns True if the record size changed.
 
-        No mode request goes out here: the 56-byte records of a restarted board must be parsed and
-        ACKed first, as the switch empties its buffer. The DFM then reads its version again
-        (DFM._AcceptPacket), and that read switches it."""
+        No mode request goes out here: the 56-byte records of a restarted board must be parsed
+        first, as the switch empties its buffer. The version request between the reply and the ACK
+        makes the board ignore that ACK, so it sends these records again, which are taken as
+        resends, and raises No Ack. The DFM then reads its version again (DFM._CheckRecordFormat),
+        and that read switches it."""
         other = StatusPacket.V3_PACKET_SIZE if self._RecordSize(info) == StatusPacket.V4_PACKET_SIZE else StatusPacket.V4_PACKET_SIZE
         if(info.DFMType != DFMTYPE.PLETCHERV3 or size == 0 or size % other != 0):
             return False

@@ -144,8 +144,10 @@ class DFM:
         # This is true because we need to get this ASAP for each DFM upon connection.
         self.isVersionGetNeeded = True
         self.isLinkageSetNeeded=False
-        # True after a version request that a 1.0.5 board didn't answer (see UpdateReportedValues).
+        # True after version requests that a 1.0.5 board didn't answer (see UpdateReportedValues).
         self.maskProbeError = False
+        # True once a record's probe error has been masked; the next clean record ends the masking.
+        self.probeErrorMasked = False
         # The error byte of the last record, so each error is reported when it appears.
         self.lastErrorFlags = 0
         self.retryTime=0.0
@@ -315,10 +317,18 @@ class DFM:
             if(sp.processResult != Enums.PROCESSEDPACKETRESULT.OKAY):
                 continue
             errorFlags = sp.errorFlags
+            if(self.DFMType==Enums.DFMTYPE.PLETCHERV3):
+                # The record's size says how its error bits read, whatever version was read last:
+                # a Paradigm board that restarted sends 1.0.5 records until it is switched again.
+                self.currentDFMErrors.display = (DFMErrors.ERROR_DISPLAY_PARADIGM if sp.isV4
+                                                 else DFMErrors.ERROR_DISPLAY_1_0_5)
             if(self.maskProbeError and errorFlags & DFMErrors.P_TYPE_MASK):
-                # Firmware 1.0.5 flags the version request as an unknown command. That isn't the
-                # DFM's fault, so the one record that reports it is cleaned up and the box stays clear.
+                # Firmware 1.0.5 flags each version request as an unknown command. That isn't the
+                # DFM's fault, so the records that report it are cleaned up and the box stays
+                # clear. The requests are 30 ms apart, so they can land in two records in a row.
                 errorFlags &= ~DFMErrors.P_TYPE_MASK
+                self.probeErrorMasked = True
+            elif(self.maskProbeError and self.probeErrorMasked):
                 self.maskProbeError = False
             if(not isRecording and self.currentDFMErrors.display is DFMErrors.ERROR_DISPLAY_PARADIGM):
                 # Packets aren't kept then, so an overflow loses nothing. It is also certain
@@ -683,6 +693,7 @@ class DFM:
         self.firmwareVersion = v.decode("utf-8", errors="replace")
         # No answer means 1.0.5, and that board has just logged the request as an unknown command.
         self.maskProbeError = (v == COMM.LEGACY_VERSION)
+        self.probeErrorMasked = False
         # The meaning of the error bits also depends on the firmware.
         self.currentDFMErrors.display = DFMErrors.V3ErrorDisplay(self.firmwareVersion)
         support = COMM.FirmwareSupport(v)
@@ -702,16 +713,19 @@ class DFM:
             if(self.isSupported):
                 self.isSupported = False
                 self.NewMessage(self.ID,datetime.datetime.today(),0,
-                                "DFM {} runs firmware {}, which this PyMCU doesn't drive. Reflash it with DFM firmware {}.".format(
+                                "DFM {} runs firmware {}, which this PyMCU doesn't drive. Reflash it with DFM firmware {}, then run Find DFM again.".format(
                                     self.ID,self.firmwareVersion,COMM.PARADIGM_FIRMWARE_TEXT),Enums.MESSAGETYPE.ERROR)
         else:
             self.isSupported = True
         return True
 
     def HasPendingCommands(self):
-        """True while the DFM has a buffer reset, instruction or linkage waiting to be sent. A DFM
-        on firmware PyMCU doesn't drive is sent nothing, so it has nothing waiting."""
-        return self.isSupported and (self.isBufferResetNeeded or self.isInstructionUpdateNeeded or self.isLinkageSetNeeded)
+        """True while the DFM has a buffer reset, instruction or linkage waiting to be sent, or is
+        still to be switched to Paradigm mode, so that a board not on screen is switched too. A
+        DFM on firmware PyMCU doesn't drive is sent nothing, so it has nothing waiting."""
+        isSwitchNeeded = COMM.FirmwareSupport(self.firmwareVersion) == Enums.FIRMWARESUPPORT.SWITCH_NEEDED
+        return self.isSupported and (self.isBufferResetNeeded or self.isInstructionUpdateNeeded
+                                     or self.isLinkageSetNeeded or isSwitchNeeded)
 
     def CheckStatusV3(self):
         # A DFM that isn't answering, or isn't being read, isn't sent anything: the commands would
@@ -736,6 +750,9 @@ class DFM:
         if(self.isVersionGetNeeded):
             if self.ReadFirmwareVersion():
                 self._CommandSucceeded("version request")
+                if(not self.isSupported):
+                    # Refused just now: it gets nothing more, not even what was waiting.
+                    return
                 if(self.isVersionGetNeeded):
                     # Still in 1.0.5 mode: tried again after the retry interval.
                     isFailed = True

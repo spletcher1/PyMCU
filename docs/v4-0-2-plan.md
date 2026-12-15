@@ -48,7 +48,7 @@ Firmware 4.0.0 and 4.0.1 don't work with any PyMCU in the field: they NACK the o
 | `Pi4Dev` (2024-10) | Yes, on every pass until it accepts a reply | 47 bytes if the reply is exactly `2.0.0`, otherwise 41 | 56 bytes, up to 60 per reply |
 
 - V1.0.7, V1.61 and `master` have the same `COMM.py` and `StatusPacket.py`. v1.0.5 differs only in a 1 s serial timeout, against 2 s.
-- `Pi4Dev`'s `GetVersion` returns the reply's bytes, or `b'1.0.5'` when nothing comes back. Its `DFM.py` then accepts the reply only if its first byte equals the DFM's ID. A reply such as `1.9.0` starts with '1', exactly as `b'1.0.5'` does. So `Pi4Dev` treats a 1.0.5-mode board exactly as it treats a real 1.0.5 board, and keeps the 41-byte instruction for both.
+- `Pi4Dev`'s `GetVersion` returns the reply's bytes, or `b'1.0.5'` when nothing comes back. Its `DFM.py` then accepts the reply only if the ID that `DataGetter` returns with it equals the DFM's ID. A reply such as `1.9.0` starts with '1', exactly as `b'1.0.5'` does. So `Pi4Dev` treats a 1.0.5-mode board exactly as it treats a real 1.0.5 board, and keeps the 41-byte instruction for both.
 - Both groups read a 56-byte record's Well field as the 128-scan sum shifted right by 7.
 
 The test-only PyMCU 3.5.x also sends 41 bytes to a board whose reply parses below `(2, 0, 0)`, and refuses `(4, 0, 0)` and later. So a 4.0.2 board in 1.0.5 mode works with it too, though nothing depends on that.
@@ -63,7 +63,7 @@ The test-only PyMCU 3.5.x also sends 41 bytes to a board whose reply parses belo
 | Going back to 1.0.5 mode | Only by power-up | Keeps both sides simple. Moving a DFM from a PyMCU 4.0.2 MCU to an older one means switching it off and on, and the user docs say so. |
 | Light rules in 1.0.5 mode | The 0xFD instruction is translated into the equivalent ClosedLoop or FixedInterval Paradigm, and runs on the 4.x engine | 1.0.5 has only four reachable rules, and each one maps exactly (see [Translation](#translating-the-41-byte-instruction)). One engine to maintain. A PC test runs the 1.0.5 code beside the translation and compares every millisecond. |
 | Records in 1.0.5 mode | Built in the 56-byte 1.0.5 layout when captured, and stored in the same ring | The 127-byte record has no frequency, pulse width or dark fields, and holds averages, not sums, so it can't be converted when sent. The ring's 99,060 bytes hold 1,768 56-byte records (5.9 min), more than 1.0.5's 1,500. |
-| What the switch does to the ring | Drops records not yet sent; the record counter carries on | The ring can't mix record sizes. PyMCU sends the switch right after it ACKs a read, or after a buffer reset, so at most about one record is lost, and the index gap reports it. |
+| What the switch does to the ring | Drops records not yet sent; the record counter carries on | The ring can't mix record sizes. PyMCU sends the switch when it reads the version: at Find DFM, when nothing is recorded, or between reads, so at most one read's records are lost, and the index gap reports it. |
 | Bus behaviour in 1.0.5 mode | Matches 1.0.5: | Old PyMCU was only ever tested against 1.0.5. |
 | | - reply after 15 ms; | |
 | | - up to 60 records per reply; | |
@@ -71,7 +71,7 @@ The test-only PyMCU 3.5.x also sends 41 bytes to a board whose reply parses belo
 | | - 0xF7, 0xF9 and 0xF5 are unknown commands (0x04); | |
 | | - a buffer reset leaves the light rules alone. | |
 | ACK rules in 1.0.5 mode | 4.x rules: only an ACK as the next request releases records | They release a subset of what 1.0.5 releases. The only possible difference is a resend with the No Ack bit, which 1.0.5 also produces. Bench check B1 looks for duplicates. |
-| Ring overflow in 1.0.5 mode | Reported on 0x02 | An overflow only follows unACKed reads, so No Ack is true as well. 1.0.5 overflowed silently. |
+| Ring overflow in 1.0.5 mode | Reported on 0x02 | 1.0.5 overflowed silently. While recording, an overflow follows unACKed reads, so No Ack is true as well. An MCU that only asks for the latest record (older PyMCU while not recording) sees 0x02 once, about 6 minutes after a buffer reset; accepted after review. |
 | Firmware PyMCU 4.0.2 supports | 1.0.5, and 4.0.2 or later in Paradigm mode | 2.0.0 to 4.0.1 are on test boards only, and those get reflashed. Dropping them removes three instruction formats' worth of branching. |
 | Older versions on PyMCU 4.0.2 | Refused, with one ERROR per board and a line in the Compatibility Check: "reflash with 4.0.2". The reader skips them. | PyMCU 3.5.2 did the same for 4.x boards. |
 | Where the firmware is built | On `LickBasedPR` (4.0.1), agreed 14 December 2026 | 4.0.2 is 4.0.1 plus the modes. |
@@ -96,10 +96,10 @@ What the two sides promise each other:
    - it holds 1,768 records rather than 1,500.
 3. **Only the mode request (0xF6) switches a DFM to Paradigm mode.** That lasts until power-up. In Paradigm mode, the DFM behaves exactly as 4.0.1 does, except that it reports `4.0.2` and ACKs a repeated 0xF6 without doing anything.
 4. **The switch drops records not yet sent, and carries on the index.** The first Paradigm-mode record's index is one more than the last record captured in 1.0.5 mode.
-5. **PyMCU 4.0.2 sends 0xF6 only to a DFM that answered `1.9.0`,** and only right after it ACKed that DFM's read, or after a buffer reset.
+5. **PyMCU 4.0.2 sends 0xF6 only to a DFM that answered `1.9.0`,** and only when it reads that DFM's version: at Find DFM, or between reads.
 6. **PyMCU 4.0.2 sends no instruction to a DFM that answers `1.9.0`.** It switches the DFM first, then sends the instruction and Linkage again.
 7. **PyMCU 4.0.2 drives these boards:**
-   - no answer to the version request: a 1.0.5 board;
+   - no answer to two version requests in a row: a 1.0.5 board (one lost reply mustn't make a 1.0.5-mode board pass for one, as its records match);
    - `4.0.2` or later: a dual-mode board in Paradigm mode.
 
    It refuses every other version.
@@ -314,7 +314,7 @@ It also:
   | `FirmwareSupport` | Action |
   |---|---|
   | `SWITCH_NEEDED` | The switch failed. Leave `isVersionGetNeeded` set so the read is tried again, and hold instructions. After three failures, post one ERROR: "DFM n didn't switch to Paradigm mode". |
-  | `UNSUPPORTED` | Set `isSupported = False`, and post one ERROR: "DFM n runs firmware x, which PyMCU 4.0.2 doesn't drive. Reflash it with DFM firmware 4.0.2." |
+  | `UNSUPPORTED` | Set `isSupported = False`, and post one ERROR: "DFM n runs firmware x, which PyMCU 4.0.2 doesn't drive. Reflash it with DFM firmware 4.0.2, then run Find DFM again." |
   | `V1_0_5` or `PARADIGM` | As now, without the `DFMSubType` lines. |
 
   When the version read differs from the one held before, set `isInstructionUpdateNeeded` and `isLinkageSetNeeded`. A DFM that comes back from a restart has lost both.
