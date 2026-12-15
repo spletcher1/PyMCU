@@ -17,7 +17,7 @@ At the same time, PyMCU 4.0.2 drops firmware 2.0.0 to 4.0.1, and refuses such bo
 ## Consequences
 
 - A DFM moved from a PyMCU 4.0.2 MCU to an older one must be switched off and on first.
-- In 1.0.5 mode, a 4.0.2 board stays strict about ACKs and reports ring overflow on the No Ack bit. It holds 1,768 records instead of 1,500. Everything else an older PyMCU can see matches 1.0.5.
+- In 1.0.5 mode, a 4.0.2 board stays strict about ACKs and, like 1.0.5, doesn't report a ring overflow. It holds 1,768 records instead of 1,500. Everything else an older PyMCU can see matches 1.0.5.
 - PyMCU loses its 47-byte instruction, the partial-ACK and error-bit branching for 3.5.x, the training flag, and the 4.0.0 Contact-counter refusal. The 1.0.5 path stays.
 - The fine-mode plan (ADR 0003) builds on 4.0.2. Its request (0xF5) is an unknown command in 1.0.5 mode.
 - Earlier ADRs stay as written; where they say "firmware before 4.0.0", read "1.0.5".

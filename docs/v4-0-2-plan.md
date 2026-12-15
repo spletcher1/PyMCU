@@ -71,7 +71,7 @@ The test-only PyMCU 3.5.x also sends 41 bytes to a board whose reply parses belo
 | | - 0xF7, 0xF9 and 0xF5 are unknown commands (0x04); | |
 | | - a buffer reset leaves the light rules alone. | |
 | ACK rules in 1.0.5 mode | 4.x rules: only an ACK as the next request releases records | They release a subset of what 1.0.5 releases. The only possible difference is a resend with the No Ack bit, which 1.0.5 also produces. Bench check B1 looks for duplicates. |
-| Ring overflow in 1.0.5 mode | Reported on 0x02 | 1.0.5 overflowed silently. While recording, an overflow follows unACKed reads, so No Ack is true as well. An MCU that only asks for the latest record (older PyMCU while not recording) sees 0x02 once, about 6 minutes after a buffer reset; accepted after review. |
+| Ring overflow in 1.0.5 mode | Not reported | As on 1.0.5. First planned on 0x02; changed after review, because an MCU that only asks for the latest record (older PyMCU while not recording) would see 0x02 once, about 6 minutes after a buffer reset. While recording, lost records show as an index gap. |
 | Firmware PyMCU 4.0.2 supports | 1.0.5, and 4.0.2 or later in Paradigm mode | 2.0.0 to 4.0.1 are on test boards only, and those get reflashed. Dropping them removes three instruction formats' worth of branching. |
 | Older versions on PyMCU 4.0.2 | Refused, with one ERROR per board and a line in the Compatibility Check: "reflash with 4.0.2". The reader skips them. | PyMCU 3.5.2 did the same for 4.x boards. |
 | Where the firmware is built | On `LickBasedPR` (4.0.1), agreed 14 December 2026 | 4.0.2 is 4.0.1 plus the modes. |
@@ -92,7 +92,7 @@ What the two sides promise each other:
 2. **In 1.0.5 mode, the DFM's answers on the bus match 1.0.5's,** except that:
    - it answers the version request with `1.9.0`;
    - only an ACK sent as the next request releases records;
-   - it reports a ring overflow on 0x02;
+   - it doesn't report a ring overflow, as 1.0.5 doesn't;
    - it holds 1,768 records rather than 1,500.
 3. **Only the mode request (0xF6) switches a DFM to Paradigm mode.** That lasts until power-up. In Paradigm mode, the DFM behaves exactly as 4.0.1 does, except that it reports `4.0.2` and ACKs a repeated 0xF6 without doing anything.
 4. **The switch drops records not yet sent, and carries on the index.** The first Paradigm-mode record's index is one more than the last record captured in 1.0.5 mode.
@@ -239,7 +239,7 @@ The next record captured is 127 bytes, with the next index.
 `FillRecord105()` maps the captured error byte as follows:
 
 - 0x01 (status requested before an ACK) moves to 0x02.
-- 0x02 (overflow) stays on 0x02.
+- 0x02 (overflow) is dropped, as 1.0.5 never reported one.
 - 0x01 is never set.
 - 0x04 to 0x80 are unchanged.
 

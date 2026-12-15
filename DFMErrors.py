@@ -21,8 +21,8 @@ _V3_COMMON = [
     ("O Int", "The 1 ms timer ticked before the main loop handled the last tick.", (7,)),
 ]
 
-# Firmware 1.0.5, and 4.0.2 in 1.0.5 mode: a missing ACK is reported on bit 1. In 1.0.5 mode a
-# buffer overflow is reported there too, as 1.0.5 has no bit for it.
+# Firmware 1.0.5, and 4.0.2 in 1.0.5 mode: a missing ACK is reported on bit 1. Neither reports a
+# buffer overflow.
 ERROR_DISPLAY_1_0_5 = [
     None,
     ("No Ack", "The MCU didn't acknowledge the last status packets, so the DFM sent them again.", (1,)),
