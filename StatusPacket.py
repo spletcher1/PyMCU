@@ -3,7 +3,7 @@ import datetime
 from Enums import PROCESSEDPACKETRESULT,DFMTYPE
 
 V3_PACKET_SIZE = 56
-# DFM firmware 4.0.0 and later: the Status record with Paradigm state.
+# DFM firmware 4.0.2 and later in Paradigm mode: the Status record with Paradigm state.
 V4_PACKET_SIZE = 127
 # A V3 status packet is filled in every 200 ms, so its index gives its time.
 V3_PACKET_INTERVAL = 0.2
@@ -67,7 +67,7 @@ class StatusPacket:
         self.secondsSinceReset=None
         # When that read was made (time.monotonic(), the same clock in every process).
         self.readTime=None
-        # Paradigm state, from firmware 4.0.0 records. DFM.ProcessPackets fills in the Interval,
+        # Paradigm state, from Paradigm mode records. DFM.ProcessPackets fills in the Interval,
         # Cycle, Paradigm name and the Activation totals (carried past 65535).
         self.isV4 = False
         self.instructionNumber = 0
@@ -81,7 +81,7 @@ class StatusPacket:
         self.interval = None
         self.cycle = None
         self.paradigmName = ""
-        # True for a 4.0.0 record from before the first Program Interval of the recording.
+        # True for a Paradigm mode record from before the first Program Interval of the recording.
         self.isBeforeProgram = False
         # The 12 Baselines behind the Thresholds in force for this record and the number of their
         # set in Baselines.csv, or None where no Baseline applies (Interval 0, Baseline: No,
@@ -159,7 +159,7 @@ class StatusPacket:
         self._FinishV2Packet(bytesData,currentTime,60,calculatedCheckSum)
     #endregion
 
-    #region V3 (UART) packets before firmware 4.0.0
+    #region V3 (UART) packets: firmware 1.0.5, and 4.0.2 in 1.0.5 mode
     # 0 ID, 1 error flags, 2-37 wells (3 bytes each), 38-40 volts in, 41-42 opto state,
     # 43-44 opto frequency, 45-46 opto pulse width, 47 dark, 48-51 index, 52-55 checksum
     def _ProcessV3Common(self,bytesData,startTime,packetNum):
@@ -183,8 +183,8 @@ class StatusPacket:
     def ProcessStatusPacketPletcherV3(self,bytesData,startTime,packetNum):
         base = self._ProcessV3Common(bytesData,startTime,packetNum)
         for i in range(0,12):
-            # Each well is the sum of the last 128 readings. Old firmware sets the top bit while a
-            # well is in event-based training; it is dropped (& 0xFFFF).
+            # Each well is the sum of the last 128 readings. The mask is a leftover of test firmware
+            # that flagged training in the top bit; it changes nothing for 1.0.5 records.
             self.analogValues[i] = (_BigEndian(bytesData,base+2+i*3,3) >> 7) & 0xFFFF
         self.voltsIn = ((_BigEndian(bytesData,base+38,3)>>7)/(1024))*3.3*2
         self.optoState1 = _BigEndian(bytesData,base+41,2)
@@ -208,7 +208,7 @@ class StatusPacket:
         self._CheckChecksum(bytesData,base,V3_PACKET_SIZE)
     #endregion
 
-    #region V4 packets (firmware 4.0.0 and later): struct StatusPacket in DFMV3_V2/src/PacketManager.h
+    #region V4 packets (firmware 4.0.2 in Paradigm mode): struct StatusPacket in DFMV3_V2/src/PacketManager.h
     # 0 ID, 1 error flags, 2-3 instruction number, 4 Paradigm type, 5-6 Phase bits, 7-30 wells,
     # 31-32 volts in, 33-34 LED state, 35-46 LED on ms, 47-70 Activations, 71-94 Requirement,
     # 95-118 Progress, 119-122 index, 123-126 checksum. Wells and volts are averages.

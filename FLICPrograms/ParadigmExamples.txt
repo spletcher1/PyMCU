@@ -1,11 +1,10 @@
-# One DFM per Paradigm type, for PyMCU 4.0.1 and DFM firmware 4.0.1. Copy a section as a
+# One DFM per Paradigm type, for PyMCU 4.0.2 and DFM firmware 4.0.2. Copy a section as a
 # template. Choice chambers: the A wells (1A, 2A ...) trigger at 20 above baseline, the B wells
 # are Off, and Linkage lights both LEDs of a chamber.
 #
-# Firmware each DFM needs: 1 to 3, any; 4 (NonFeeding), 2.0.0 or later; 5 to 7 (ratio
-# Paradigms counting contact, the default), 4.0.1; 8 (counting Events, with Acclimation),
-# 4.0.0 or later. PyMCU checks every connected DFM when the Program loads, and names any that
-# can't run its part.
+# Firmware each DFM needs: 1 to 3, any; 4 (NonFeeding), 5 to 7 (ratio Paradigms counting
+# contact, the default) and 8 (counting Events, with Acclimation), 4.0.2 or later. PyMCU
+# checks every connected DFM when the Program loads, and names any that can't run its part.
 [General]
 ExpDurationMin: 360
 Linkage: 1,1,2,2,3,3,4,4,5,5,6,6
@@ -78,7 +77,7 @@ PulseWidth: 8
 ActivationMs: 500
 Ratio: 5000
 
-# The ratio Paradigms can count feeding bouts (Events) instead, as firmware 4.0.0 does.
+# The ratio Paradigms can count feeding bouts (Events) instead, with Counter: Events.
 # Every 5th bout earns 0.5 s of light.
 [Paradigm FR5]
 Type: FixedRatio

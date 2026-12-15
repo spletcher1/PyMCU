@@ -15,8 +15,8 @@
 # of asking for training, a frequency above 512, is refused when a program loads; write
 # Acclimation instead.
 #
-# Needs DFM firmware 4.0.0 or later (Acclimation and the ratio rules). PyMCU refuses it for
-# older boards. ID: All makes every connected DFM run it.
+# Needs DFM firmware 4.0.2 or later (Acclimation and the ratio rules). PyMCU refuses it for
+# 1.0.5 boards. ID: All makes every connected DFM run it.
 
 [General]
 ExpDurationMin: 10

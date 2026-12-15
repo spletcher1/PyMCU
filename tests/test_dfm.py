@@ -40,26 +40,28 @@ class FakeMP:
 
 
 class ProbeMP(FakeMP):
-    """Also answers the version request with what it was given, as DataGetter would."""
+    """Also answers the version request with what it was given, as DataGetter would. A list of
+    versions is answered in turn, the last one again and again."""
     def __init__(self, version):
         super().__init__()
         self.version = version
 
     def GetVersion(self, ID):
         self.calls.append(("GetVersion", ID))
+        if isinstance(self.version, list):
+            return self.version.pop(0) if len(self.version) > 1 else self.version[0]
         return self.version
 
 
-def MakeDFM(version="4.0.0"):
+def MakeDFM(version="4.0.2"):
     d = DFM.DFM(5, Enums.DFMTYPE.PLETCHERV3, FakeMP())
     d.firmwareVersion = version
-    d.DFMSubType = Enums.DFMSUBTYPE.V2
     d.isVersionGetNeeded = False
     d.status = Enums.CURRENTSTATUS.RECORDING
     return d
 
 
-def MakeProbedDFM(version=b"2.0.1", ID=5):
+def MakeProbedDFM(version=b"4.0.2", ID=5):
     """A DFM that learned its firmware the real way, from the version request."""
     d = DFM.DFM(ID, Enums.DFMTYPE.PLETCHERV3, ProbeMP(version))
     d.ReadFirmwareVersion()
@@ -105,28 +107,20 @@ class Instructions(unittest.TestCase):
         self.assertEqual([c[4] for c in sent], [False, True, False])
         self.assertEqual(d.instructionInfo[numbers[1]].cycle, 2)
 
-    def test_old_firmware(self):
-        d = MakeDFM("3.5.0")
+    def test_1_0_5_refuses_ratio_types(self):
+        d = MakeDFM("1.0.5")
         d.UpdateInstruction(Instruction.DFMInstruction(), False, 0, 1)
         d.CheckStatusV3()
-        self.assertEqual(Sent(d)[0][0], "SendInstructionDFMV2_0")
+        self.assertEqual(Sent(d)[0][0], "SendInstructionDFMV1_0_5")
         MESSAGES.clear()
         d.UpdateInstruction(Instruction.DFMInstruction(Enums.DARKSTATE.ON, PR10()), False, 1, 1)
         d.CheckStatusV3()
         self.assertEqual(len(Sent(d)), 1)
         self.assertEqual(len(Refusals(5)), 1)
-        self.assertIn("4.0.0", Refusals(5)[0].message)
+        self.assertIn("needs DFM firmware 4.0.2", Refusals(5)[0].message)
 
-    def test_contact_counter_not_sent_to_4_0_0(self):
-        # 4.0.0 would ignore the Contact counter and count Events, so nothing is sent.
-        MESSAGES.clear()
-        d = MakeDFM("4.0.0")
-        d.UpdateInstruction(Instruction.DFMInstruction(Enums.DARKSTATE.ON, Contact()), False, 0, 1)
-        d.CheckStatusV3()
-        self.assertEqual(Sent(d), [])
-        self.assertEqual(len(Refusals(5)), 1)
-        self.assertIn("counting contact (Counter: Contact, the ProgressiveRatio default) needs firmware 4.0.1", Refusals(5)[0].message)
-        d = MakeDFM("4.0.1")
+    def test_contact_counter_sent_to_4_0_2(self):
+        d = MakeDFM("4.0.2")
         d.UpdateInstruction(Instruction.DFMInstruction(Enums.DARKSTATE.ON, Contact()), False, 0, 1)
         d.CheckStatusV3()
         self.assertEqual([c[0] for c in Sent(d)], ["SendParadigmInstruction"])
@@ -136,31 +130,77 @@ class Generations(unittest.TestCase):
     def test_1_0_5_board(self):
         d = MakeProbedDFM(COMM.LEGACY_VERSION)
         self.assertEqual(d.firmwareVersion, "1.0.5")
-        self.assertEqual(d.DFMSubType, Enums.DFMSUBTYPE.V1_0_5)
-        self.assertIs(d.currentDFMErrors.display, DFMErrors.V3_ERROR_DISPLAY_BEFORE_3_5_0)
+        self.assertTrue(d.isSupported)
+        self.assertIs(d.currentDFMErrors.display, DFMErrors.ERROR_DISPLAY_1_0_5)
         d.UpdateInstruction(ClosedLoop(), False, 0, 1)
         d.CheckStatusV3()
         self.assertEqual([c[0] for c in Sent(d)], ["SendInstructionDFMV1_0_5"])
 
-    def test_2_0_1_board(self):
-        d = MakeProbedDFM(b"2.0.1")
-        self.assertEqual(d.DFMSubType, Enums.DFMSUBTYPE.V2)
-        self.assertIs(d.currentDFMErrors.display, DFMErrors.V3_ERROR_DISPLAY_BEFORE_3_5_0)
-        d.UpdateInstruction(Instruction.DFMInstruction(Enums.DARKSTATE.OFF, NonFeeding()), False, 0, 1)
-        d.CheckStatusV3()
-        self.assertEqual([c[0] for c in Sent(d)], ["SendInstructionDFMV2_0"])
-
-    def test_3_5_0_and_4_0_0_boards(self):
-        d = MakeProbedDFM(b"3.5.0")
-        self.assertIs(d.currentDFMErrors.display, DFMErrors.V3_ERROR_DISPLAY)
-        d.UpdateInstruction(ClosedLoop(), False, 0, 1)
-        d.CheckStatusV3()
-        self.assertEqual([c[0] for c in Sent(d)], ["SendInstructionDFMV2_0"])
-        d = MakeProbedDFM(b"4.0.0")
-        self.assertIs(d.currentDFMErrors.display, DFMErrors.V3_ERROR_DISPLAY)
+    def test_4_0_2_board(self):
+        d = MakeProbedDFM(b"4.0.2")
+        self.assertTrue(d.isSupported)
+        self.assertIs(d.currentDFMErrors.display, DFMErrors.ERROR_DISPLAY_PARADIGM)
         d.UpdateInstruction(Instruction.DFMInstruction(Enums.DARKSTATE.ON, PR10()), False, 0, 1)
         d.CheckStatusV3()
         self.assertEqual([c[0] for c in Sent(d)], ["SendParadigmInstruction"])
+
+    def test_test_firmware_refused(self):
+        # Test builds 2.0.0 to 4.0.1: one ERROR, and nothing is sent.
+        for version in (b"2.0.1", b"3.5.2", b"4.0.0", b"4.0.1"):
+            MESSAGES.clear()
+            d = MakeProbedDFM(version)
+            self.assertFalse(d.isSupported, version)
+            d.UpdateInstruction(ClosedLoop(), False, 0, 1)
+            d.CheckStatusV3()
+            d.SendCommands()                  # as the Program start and end call it
+            self.assertFalse(d.HasPendingCommands())
+            self.assertEqual([c for c in d.MP.calls if c[0] != "GetVersion"], [], version)
+            errors = [m for m in MESSAGES if m.messageType == Enums.MESSAGETYPE.ERROR]
+            self.assertEqual(len(errors), 1, version)
+            self.assertIn("Reflash it with DFM firmware 4.0.2", errors[0].message)
+            d.ReadFirmwareVersion()                       # not said again
+            self.assertEqual(len([m for m in MESSAGES if "Reflash" in m.message]), 1)
+
+    def test_board_in_1_0_5_mode_gets_nothing_until_it_switches(self):
+        # The reader sends the mode request; a board that still says 1.9.0 didn't take it.
+        MESSAGES.clear()
+        d = MakeProbedDFM(COMM.MODE_1_0_5_VERSION)
+        self.assertTrue(d.isVersionGetNeeded)
+        self.assertIs(d.currentDFMErrors.display, DFMErrors.ERROR_DISPLAY_1_0_5)
+        d.UpdateInstruction(ClosedLoop(), False, 0, 1)
+        for _ in range(3):
+            d.retryTime = 0.0
+            d.CheckStatusV3()
+        self.assertEqual(Sent(d), [])
+        self.assertGreater(d.retryTime, time.monotonic())   # not tried again on every pass
+        errors = [m for m in MESSAGES if m.messageType == Enums.MESSAGETYPE.ERROR]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("switch to Paradigm mode", errors[0].message)
+        d.retryTime = 0.0
+        d.CheckStatusV3()
+        self.assertEqual(len([m for m in MESSAGES if m.messageType == Enums.MESSAGETYPE.ERROR]), 1)
+        # Once it switches, it gets its instruction and linkage, and the switch is reported.
+        d.MP.version = b"4.0.2"
+        d.retryTime = 0.0
+        d.CheckStatusV3()
+        self.assertFalse(d.isVersionGetNeeded)
+        self.assertEqual([c[0] for c in Sent(d)], ["SendParadigmInstruction"])
+        self.assertIn("SendLinkage", [c[0] for c in d.MP.calls])
+        self.assertTrue(any("acknowledged its switch to Paradigm mode" in m.message for m in MESSAGES))
+
+    def test_version_change_resends_instruction_and_linkage(self):
+        d = MakeProbedDFM([COMM.MODE_1_0_5_VERSION, b"4.0.2"])
+        d.UpdateInstruction(ClosedLoop(), False, 0, 1)
+        d.isLinkageSetNeeded = False
+        d.retryTime = 0.0
+        d.CheckStatusV3()
+        self.assertEqual([c[0] for c in Sent(d)], ["SendParadigmInstruction"])
+        self.assertIn("SendLinkage", [c[0] for c in d.MP.calls])
+        # The same version read again changes nothing.
+        d.MP.calls.clear()
+        d.isVersionGetNeeded = True
+        d.CheckStatusV3()
+        self.assertEqual([c[0] for c in d.MP.calls], ["GetVersion"])
 
     def test_1_0_5_board_refuses_what_it_would_misread(self):
         MESSAGES.clear()
@@ -170,7 +210,7 @@ class Generations(unittest.TestCase):
         self.assertEqual(Sent(d), [])
         self.assertEqual(len(Refusals(5)), 1)
         self.assertIn("NonFeeding", Refusals(5)[0].message)
-        self.assertIn("2.0.0", Refusals(5)[0].message)
+        self.assertIn("4.0.2", Refusals(5)[0].message)
         self.assertEqual(Refusals(5)[0].messageType, Enums.MESSAGETYPE.ERROR)
         d.CheckStatusV3()                     # not repeated on the next pass
         self.assertEqual(len(Refusals(5)), 1)
@@ -191,7 +231,7 @@ class Generations(unittest.TestCase):
         self.assertEqual(d.currentDFMErrors.GetStatus((2,)), Enums.REPORTEDERRORSTATUS.CURRENT)
         d.ReadFirmwareVersion()                                               # each probe sets it again
         self.assertTrue(d.maskProbeError)
-        d = MakeProbedDFM(b"2.0.1")           # a board that answered wasn't asked anything it can't take
+        d = MakeProbedDFM(COMM.MODE_1_0_5_VERSION)   # a board that answered wasn't asked anything it can't take
         d.UpdateReportedValues([Packet56(errorFlags=0x04)], False)
         self.assertEqual(d.currentDFMErrors.GetStatus((2,)), Enums.REPORTEDERRORSTATUS.CURRENT)
 
@@ -218,7 +258,7 @@ class Records(unittest.TestCase):
         self.assertEqual(d.theData.GetLastDataPoint().activationTotals[0], 2)
 
     def test_contact_counts_written_in_ms(self):
-        d = MakeDFM("4.0.1")
+        d = MakeDFM("4.0.2")
         d.UpdateInstruction(Instruction.DFMInstruction(Enums.DARKSTATE.ON, Contact()), False, 0, 1)
         sp = StatusPacket.StatusPacket(0, 5, Enums.DFMTYPE.PLETCHERV3)
         sp.ProcessStatusPacket(Record(index=1, number=d.instructionNumber, requirement=[100] * 12, progress=[37] * 12),
@@ -347,10 +387,42 @@ class Integrity(unittest.TestCase):
 
     def test_v4_records_from_a_board_read_as_older(self):
         d = MakeProbedDFM(COMM.LEGACY_VERSION)
-        d.MP.version = b"4.0.0"                  # the reader has since read it again
+        d.MP.version = b"4.0.2"                  # the reader has since read it again
         d.ProcessPackets(V4Packets(d, [1]), True)
-        self.assertEqual(d.firmwareVersion, "4.0.0")
-        self.assertTrue(any("sent 4.0.0 records" in t for t in Texts()))
+        self.assertEqual(d.firmwareVersion, "4.0.2")
+        self.assertTrue(any("sent Paradigm mode records" in t for t in Texts()))
+
+    def test_restarted_board_switched_and_sent_its_instruction_again(self):
+        # A 4.0.2 board that restarted is back in 1.0.5 mode. Its 56-byte records are kept; the
+        # version read switches it, and its instruction and linkage go out again.
+        d = self.d
+        d.MP = ProbeMP(b"4.0.2")      # the reader switches it back when the version is read
+        d.UpdateInstruction(ClosedLoop(), False, 0, 1)
+        d.CheckStatusV3()
+        d.ProcessPackets(V4Packets(d, range(1, 11)), True)
+        d.isLinkageSetNeeded = False
+        d.MP.calls.clear()
+        packets = []
+        for index in (1, 2):
+            sp = StatusPacket.StatusPacket(0, 5, Enums.DFMTYPE.PLETCHERV3)
+            sp.ProcessStatusPacket(Record56(index=index), datetime.datetime(2026, 1, 1))
+            sp.secondsSinceReset, sp.readTime = 3.0, time.monotonic()
+            packets.append(sp)
+        d.ProcessPackets(packets, True)       # which sends the DFM what it is waiting for
+        self.assertEqual([c[0] for c in d.MP.calls], ["GetVersion", "SendParadigmInstruction", "SendLinkage"])
+        self.assertFalse(d.isVersionGetNeeded or d.isInstructionUpdateNeeded or d.isLinkageSetNeeded)
+        self.assertTrue(any("sent 1.0.5 records" in t for t in Texts()))
+
+    def test_1_0_5_no_ack_reported_while_not_recording(self):
+        # Bit 1 is No Ack on 1.0.5, not an overflow, so it isn't hidden outside a recording.
+        d = MakeProbedDFM(COMM.LEGACY_VERSION)
+        d.maskProbeError = False
+        d.UpdateReportedValues([Packet56(errorFlags=0x02, index=1)], False)
+        self.assertEqual(d.currentDFMErrors.GetStatus((1,)), Enums.REPORTEDERRORSTATUS.CURRENT)
+        # In Paradigm mode bit 1 is an overflow, which loses nothing outside a recording.
+        d = MakeProbedDFM(b"4.0.2")
+        d.UpdateReportedValues([Packet56(errorFlags=0x02, index=1)], False)
+        self.assertEqual(d.currentDFMErrors.GetStatus((1,)), Enums.REPORTEDERRORSTATUS.NEVER)
 
 
 class FailingMP(FakeMP):
@@ -361,7 +433,7 @@ class FailingMP(FakeMP):
 
     def GetVersion(self, ID):
         self.calls.append(("GetVersion", ID))
-        return b"4.0.0"
+        return b"4.0.2"
 
     def __getattr__(self, name):
         def Call(*args):
@@ -530,7 +602,7 @@ class Messages(unittest.TestCase):
         self.assertEqual([m.messageType for m in MESSAGES], [Enums.MESSAGETYPE.NOTICE, Enums.MESSAGETYPE.ERROR])
 
     def test_error_bits_named_once_each_time_they_appear(self):
-        d = MakeProbedDFM(b"3.5.0")
+        d = MakeProbedDFM(b"4.0.2")
         MESSAGES.clear()
         for index, flags in enumerate([0, 0x02, 0x02, 0x42, 0x00, 0x40], start=1):
             d.UpdateReportedValues([Packet56(errorFlags=flags, index=index)], True)
@@ -587,38 +659,29 @@ class Compatibility(unittest.TestCase):
                         group.currentProgram.loadError)
         return group.CheckProgramCompatibility()
 
-    def test_old_firmware_refused(self):
-        # ParadigmExamples' DFM 5 runs progressive ratio counting contact (4.0.1); DFM 2 closed loop.
-        for version in ("3.5.0", "4.0.0"):
+    def test_1_0_5_board_refused_ratio_types(self):
+        # ParadigmExamples' DFM 5 runs progressive ratio; DFM 2 closed loop.
+        problems = self.Problems("1.0.5")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("DFM 5", problems[0])
+        self.assertIn("needs DFM firmware 4.0.2", problems[0])
+        self.assertEqual(self.Problems("4.0.2"), [])
+
+    def test_test_firmware_refused(self):
+        for version in ("2.0.1", "3.5.2", "4.0.0", "4.0.1"):
             problems = self.Problems(version)
-            self.assertEqual(len(problems), 1, version)
-            self.assertIn("DFM 5", problems[0])
-            self.assertIn("needs firmware 4.0.1", problems[0])
-        self.assertEqual(self.Problems("4.0.1"), [])
+            self.assertEqual(len(problems), 2, version)    # both DFMs, whatever they run
+            self.assertEqual(problems[0], "DFM 2 (firmware {}): reflash it with DFM firmware 4.0.2".format(version))
+        problems = self.Problems("1.9.0")
+        self.assertEqual(len(problems), 2)
+        self.assertIn("hasn't switched to Paradigm mode", problems[0])
 
     def test_1_0_5_board_listed_with_each_reason(self):
         problems = self.ProblemsWithProbedDFMs(MakeProbedDFM(COMM.LEGACY_VERSION, ID=2), MakeProbedDFM(COMM.LEGACY_VERSION, ID=3))
         self.assertEqual(len(problems), 1)   # DFM 3 runs a plain closed loop
-        for words in ("DFM 2", "1.0.5", "NonFeeding", "65535", "2.0.0"):
+        for words in ("DFM 2", "1.0.5", "NonFeeding", "65535", "4.0.2"):
             self.assertIn(words, problems[0])
-        self.assertEqual(self.ProblemsWithProbedDFMs(MakeProbedDFM(b"2.0.1", ID=2), MakeProbedDFM(COMM.LEGACY_VERSION, ID=3)), [])
-        self.assertEqual(self.ProblemsWithProbedDFMs(MakeProbedDFM(b"4.0.0", ID=2)), [])
-
-    def test_contact_counter_needs_4_0_1(self):
-        group = object.__new__(DFMGroup.DFMGroup)
-        group.theDFMs = {2: MakeDFM("4.0.0")}
-        group.theDFMs[2].ID = 2
-        group.currentProgram = Program.MCUProgram()
-        text = ("[Paradigm C]\nType: ProgressiveRatio\nCounter: Contact\nActivationMs: 500\nStep: 1000\n"
-                "[DFM]\nID: 2\nInterval: C, Lit, {}, 10\n").format(WELLS)
-        self.assertTrue(group.currentProgram.LoadProgram(text.splitlines(keepends=True), group.theDFMs),
-                        group.currentProgram.loadError)
-        problems = group.CheckProgramCompatibility()
-        self.assertEqual(len(problems), 1)
-        for words in ("DFM 2", "4.0.0", "counting contact (Counter: Contact, the ProgressiveRatio default) needs firmware 4.0.1"):
-            self.assertIn(words, problems[0])
-        group.theDFMs[2].firmwareVersion = "4.0.1"
-        self.assertEqual(group.CheckProgramCompatibility(), [])
+        self.assertEqual(self.ProblemsWithProbedDFMs(MakeProbedDFM(b"4.0.2", ID=2), MakeProbedDFM(COMM.LEGACY_VERSION, ID=3)), [])
 
 
 def AdaptiveInterval():
@@ -638,7 +701,7 @@ class AdaptiveBaseline(unittest.TestCase):
 
     def Feed(self, d, count, wells, isV4=True, number=None):
         """count records of the given Well values (one value for all 12, or 12), in reads of 20 as
-        the reader hands them over. A 4.0.0 record carries the number of the instruction just
+        the reader hands them over. A Paradigm mode record carries the number of the instruction just
         sent, as a DFM that applied it at once."""
         values = [wells] * 12 if isinstance(wells, int) else list(wells)
         while count > 0:
@@ -655,7 +718,7 @@ class AdaptiveBaseline(unittest.TestCase):
             count -= len(packets)
             d.ProcessPackets(packets, True)
 
-    def Started(self, version="4.0.0", adaptive=FAST, resting=10):
+    def Started(self, version="4.0.2", adaptive=FAST, resting=10):
         """A DFM that has its Starting baseline and the first Interval, sent."""
         d = MakeDFM(version)
         d.BaselineDFM(adaptive)
@@ -733,13 +796,13 @@ class AdaptiveBaseline(unittest.TestCase):
         self.assertIsNone(d.theData.GetLastDataPoint().baseline)
 
     def test_older_firmware_only_at_interval_changes(self):
-        d = self.Started("3.5.2")
+        d = self.Started("1.0.5")
         sends = len(Sent(d))   # the idle instruction, then Interval 1
-        self.assertEqual(Sent(d)[-1][0], "SendInstructionDFMV2_0")
+        self.assertEqual(Sent(d)[-1][0], "SendInstructionDFMV1_0_5")
         self.assertEqual([m.message for m in MESSAGES if "only at Interval" in m.message],
-                         ["DFM 5 (firmware 3.5.2) gets its adaptive baseline only at Interval and Cycle changes."])
+                         ["DFM 5 (firmware 1.0.5) gets its adaptive baseline only at Interval and Cycle changes."])
         self.Feed(d, 6000, 40, isV4=False)
-        # 20 minutes of drift, but a 3.5.2 board would reset its light rules: nothing is sent.
+        # 20 minutes of drift, but a 1.0.5 board would reset its light rules: nothing is sent.
         self.assertEqual(len(Sent(d)), sends)
         self.assertEqual(d.theData.GetLastDataPoint().baseline, (10,) * 12)
         d.UpdateInstruction(AdaptiveInterval(), True, 1, 1)

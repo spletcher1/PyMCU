@@ -1,5 +1,5 @@
-# Program types, Adaptive baseline and the Environmental Monitor, over 3 days, for PyMCU 4.0.1
-# and DFM firmware 4.0.1. Copy a section as a template.
+# Program types, Adaptive baseline and the Environmental Monitor, over 3 days, for PyMCU 4.0.2
+# and DFM firmware 4.0.2. Copy a section as a template.
 #
 # DFM 1, Repeating: open loop, 3 minutes on and 12 off, over and over. Cycle counts the passes.
 # DFM 2, Circadian: closed loop from 07:00 to 19:00 every day and no light at night, whatever
@@ -18,8 +18,8 @@
 #
 # Frequency and PulseWidth are left out, so they take their defaults, 40 Hz and 8 ms.
 #
-# DFMs 1 to 3 run on any firmware; boards older than 4.0.0 get new Adaptive baselines only when
-# an Interval or Cycle starts. DFM 4 counts contact and needs firmware 4.0.1.
+# DFMs 1 to 3 run on any firmware; 1.0.5 boards get new Adaptive baselines only when
+# an Interval or Cycle starts. DFM 4 counts contact and needs firmware 4.0.2.
 
 [General]
 ExpDurationMin: 4320

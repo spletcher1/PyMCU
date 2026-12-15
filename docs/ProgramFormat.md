@@ -1,6 +1,6 @@
 # Writing MCU Programs
 
-A Program tells the MCU how long to record and what each DFM's optogenetic LEDs should do. This guide is for PyMCU 4.0.1 with DFM firmware 4.0.1 or later; [Which DFMs can run what](#which-dfms-can-run-what) covers boards with older firmware. It replaces "Stand Alone MCU Programming Conventions" (the draft for version 2.0). Programs written for that document still load, and [Converting old programs](#converting-old-programs) explains what happens to them. How a Program fits into running an experiment, from finding the DFMs to analysing the data, is in [UserGuide.md](UserGuide.md).
+A Program tells the MCU how long to record and what each DFM's optogenetic LEDs should do. This guide is for PyMCU 4.0.2 with DFM firmware 4.0.2 or later; [Which DFMs can run what](#which-dfms-can-run-what) covers boards with the original firmware, 1.0.5. It replaces "Stand Alone MCU Programming Conventions" (the draft for version 2.0). Programs written for that document still load, and [Converting old programs](#converting-old-programs) explains what happens to them. How a Program fits into running an experiment, from finding the DFMs to analysing the data, is in [UserGuide.md](UserGuide.md).
 
 Questions and suggestions: Scott Pletcher (spletch@umich.edu).
 
@@ -108,7 +108,7 @@ BaselineCapCounts: 50
 - Every 10 minutes, if any Well's baseline has moved 10 counts or more from the one its thresholds were built on, the MCU sends the running Interval again with new thresholds. The DFM keeps every Well's Paradigm state (Acclimation, Activations, Requirement and Progress). A Well whose LED is pulsing at that moment has one pulse cycle cut short.
 - A baseline stops `BaselineCapCounts` from where it started. The first time a Well reaches that limit, the Messages page says so; check the Well.
 - Each new Interval or Cycle also takes the current baselines.
-- A DFM with firmware 1.0.5, 2.x or 3.x resets its light rules whenever it gets an instruction, so it gets new baselines only when a new Interval or Cycle starts. Messages.csv notes this once per DFM.
+- A DFM with firmware 1.0.5 resets its light rules whenever it gets an instruction, so it gets new baselines only when a new Interval or Cycle starts. Messages.csv notes this once per DFM.
 - The data file's `BaselineSet` column says which set of baselines was behind every record's thresholds, and `Baselines.csv` in the recording folder lists each set's 12 baselines, when the MCU made it and why (see [What the data file records](#what-the-data-file-records)).
 
 ## Paradigms
@@ -455,15 +455,15 @@ In this example, Relay 1 and Outputs 1 and 2 are on for the first 2 hours. Then 
 
 ## Which DFMs can run what
 
-| Paradigm | Firmware 4.0.1 and later | Firmware 1.0.5 |
+| Paradigm | Firmware 4.0.2 and later | Firmware 1.0.5 |
 |---|---|---|
 | OpenLoop, ClosedLoop, FixedInterval | Runs | Runs |
 | NonFeeding | Runs | Refused |
 | ProgressiveRatio, FixedRatio, and any Paradigm with Acclimation | Runs | Refused |
 
-- When a Program is loaded, the MCU warns about any DFM that can't run it, naming the DFM and the feature. Run Program then refuses to start until the DFM is updated or the Program changed.
+- When a Program is loaded, the MCU warns about any DFM that can't run it, naming the DFM and the feature, for example `DFM 7 (firmware 1.0.5) can't run: Acclimation needs DFM firmware 4.0.2`. Run Program then refuses to start until the DFM is updated or the Program changed.
 - Firmware 1.0.5 (the DFMs from 2021, which show `1.0.5` on their page) also can't take a time above 65535 ms (about 65 seconds). It runs its own version of the rules it supports, so details can differ; it doesn't use `EventGapMs`, for example.
-- Firmware 2.x and 3.x also run NonFeeding, and 4.0.0 runs the ratio Paradigms only with `Counter: Events`. [FirmwareCompatibility.md](FirmwareCompatibility.md) has the details for every version.
+- Earlier test firmware (2.0.0 to 4.0.1) is refused: reflash it with 4.0.2. [FirmwareCompatibility.md](FirmwareCompatibility.md) has the details.
 - The DFM's firmware version is on its page in the MCU (Firmware).
 
 ## What the data file records
@@ -484,7 +484,7 @@ These columns follow them:
 | `OnMs1`–`OnMs12` | How many ms the Well's LED was active (pulsing) in that 200 ms record, whether its Paradigm, `On` or linkage lit it |
 | `BaselineSet` | With `Baseline: Yes` or `Adaptive`, which set of baselines the Wells' thresholds were measured from for that record: a row of `Baselines.csv` in the recording folder, which gives the 12 baselines. A numeric threshold in force was the Well's baseline plus the Interval's threshold |
 
-Each row covers 200 ms. A value that doesn't apply is written `NA`, which pandas and R read as missing: Requirement and Progress for other types, Cycle and Paradigm before the first Interval, Interval and Cycle for an instruction outside the Program (such as all LEDs off after it ends), and all these columns except `BaselineSet` for a DFM with firmware 1.0.5, 2.x or 3.x. `BaselineSet` is `NA` before the first Interval, outside the Program and with `Baseline: No`.
+Each row covers 200 ms. A value that doesn't apply is written `NA`, which pandas and R read as missing: Requirement and Progress for other types, Cycle and Paradigm before the first Interval, Interval and Cycle for an instruction outside the Program (such as all LEDs off after it ends), and all these columns except `BaselineSet` for a DFM with firmware 1.0.5. `BaselineSet` is `NA` before the first Interval, outside the Program and with `Baseline: No`.
 
 For the full description of every column, for writing analysis software, see [DataFileColumns.md](DataFileColumns.md).
 
@@ -588,4 +588,4 @@ Interval: PR, Lit, 20,Off,20,Off,20,Off,20,Off,20,Off,20,Off, 360
 - Unknown settings stop the load. The old loader ignored them, so check old files for lines such as `OptoLid`, which never did anything.
 - `StartTime` also accepts `HH:MM`.
 - `Constant` programs now run their first Interval. Before, they never sent it to the DFMs.
-- The Well signals in the data file no longer have 65536 added while a fly is in training. With firmware 4.0.1, the Phase columns report Acclimation instead.
+- The Well signals in the data file no longer have 65536 added while a fly is in training. With firmware 4.0.2, the Phase columns report Acclimation instead.

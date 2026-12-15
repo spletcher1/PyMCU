@@ -1,9 +1,9 @@
 """Paradigms: the named recipes in a Program that decide when a Well's LED turns on.
 
 The terms are defined in CONTEXT.md, and each Paradigm type's rule in docs/ProgramFormat.md.
-DFM firmware 4.0.0 and later runs the rules itself (DFMV3_V2 src/LEDControl.c). Older firmware
-gets the old decay, delay, max-time-on and pulse-width-flag settings, which encode the same
-behavior for the types it can run.
+DFM firmware 4.0.2 and later, in Paradigm mode, runs the rules itself (DFMV3_V2 src/LEDControl.c).
+Firmware 1.0.5 gets the old decay, delay, max-time-on and pulse-width-flag settings, which encode
+the same behavior for the types it can run.
 """
 from enum import IntEnum
 
@@ -37,7 +37,7 @@ SERIES_NAMES = {Series.ARITHMETIC: "Arithmetic", Series.EXPONENTIAL: "Exponentia
 
 class Counter(IntEnum):
     """What a ratio Paradigm's Requirement counts: milliseconds of Contact (the default, the
-    progressive ratio of firmware before 4.0.0), or Events (feeding bouts)."""
+    progressive ratio of firmware 1.0.5's era), or Events (feeding bouts)."""
     EVENTS = 0
     CONTACT = 1
 
@@ -52,10 +52,12 @@ MAX_COUNT = 0xFFFF
 # DFMV3_V2 src/LEDControl.h), so the Requirement settings are ms in multiples of it.
 CONTACT_UNIT_MS = 10
 MAX_CONTACT_MS = MAX_COUNT * CONTACT_UNIT_MS
-CONTACT_COUNTER_FIRMWARE = (4, 0, 1)
+# The first DFM firmware that runs Paradigms (in Paradigm mode; COMM.FirmwareSupport). The
+# test builds 2.0.0 to 4.0.1 are refused.
+PARADIGM_FIRMWARE = (4, 0, 2)
 # The Paradigm instruction's flag that makes the ratio types count Contact (LEDControl.h).
 INSTRUCTION_COUNT_CONTACT = 0x02
-# Firmware 1.0.5 (DFMV3 before 2.0.0) has 2-byte decay, delay and max time on.
+# Firmware 1.0.5 (DFMV3) has 2-byte decay, delay and max time on.
 MAX_MS_1_0_5 = 0xFFFF
 DEFAULT_EVENT_GAP_MS = 100
 # Old programs flagged non-feeding activation by adding this to OptoPW.
@@ -184,7 +186,7 @@ class Paradigm:
 
     @property
     def countsContact(self):
-        """A ratio Paradigm whose Requirement is ms of contact rather than Events (firmware 4.0.1).
+        """A ratio Paradigm whose Requirement is ms of contact rather than Events.
         Ratio Paradigms count Contact unless they say Counter: Events; other types have no Counter."""
         return self.IsRatioType() and self.settings.get("Counter", DEFAULT_COUNTER) == Counter.CONTACT
 
@@ -298,7 +300,7 @@ class Paradigm:
 
     #region Sending to the DFM
     def SettingsWords(self):
-        """The 5 type-dependent numbers of the 4.0.0 instruction (LEDControl.h). With Counter:
+        """The 5 type-dependent numbers of the Paradigm instruction (LEDControl.h). With Counter:
         Contact the Requirement settings go in the DFM's units of CONTACT_UNIT_MS."""
         g = self.Get
         unit = CONTACT_UNIT_MS if self.countsContact else 1
@@ -324,33 +326,33 @@ class Paradigm:
         return [int(w) for w in words] + [0] * (5 - len(words))
 
     def InstructionFlags(self):
-        """The flag bits of the 4.0.0 instruction that come from the Paradigm (LEDControl.h)."""
+        """The flag bits of the Paradigm instruction that come from the Paradigm (LEDControl.h)."""
         return INSTRUCTION_COUNT_CONTACT if self.countsContact else 0
 
     def FirmwareNeeded(self, version=None):
         """Why DFM firmware with this version (a tuple such as (1, 0, 5), as COMM.FirmwareVersionTuple
-        gives it) can't run this Paradigm, naming the firmware it needs, or None if it can. Ratio
-        types and Acclimation need 4.0.0, and Counter: Contact, their default, 4.0.1: 4.0.0 would
-        ignore it and count Events. Firmware 1.0.5, the only one below 2.0.0, also doesn't know the
-        NonFeeding type (it would run fixed interval instead, with no warning) and its 2-byte times
-        stop at 65535 ms. Without a version (a V2 DFM), only what needs 4.0.0 or later is reported."""
-        if self.countsContact and (version is None or version < CONTACT_COUNTER_FIRMWARE):
-            return ("counting contact (Counter: Contact, the {} default) needs firmware {}.{}.{}; with "
-                    "'Counter: Events' it runs on 4.0.0").format(self.typeName, *CONTACT_COUNTER_FIRMWARE)
-        if version is None or version < (4, 0, 0):
-            if self.IsRatioType():
-                return "the {} Paradigm type needs firmware 4.0.0".format(self.typeName)
-            if self.acclimation > 0:
-                return "Acclimation needs firmware 4.0.0"
-        if version is not None and version < (2, 0, 0):
+        gives it) can't run this Paradigm, naming the firmware it needs, or None if it can. Firmware
+        4.0.2 in Paradigm mode runs every Paradigm. Firmware 1.0.5 (and 4.0.2 still in 1.0.5 mode,
+        which reports 1.9.0) runs the old settings: it can't run the ratio types or Acclimation,
+        doesn't know the NonFeeding type (it would run fixed interval instead, with no warning), and
+        its 2-byte times stop at 65535 ms. Without a version (a V2 DFM), only the ratio types and
+        Acclimation are reported. Test firmware 2.0.0 to 4.0.1 is refused as a whole elsewhere."""
+        if version is not None and version >= PARADIGM_FIRMWARE:
+            return None
+        needs = "needs DFM firmware {}.{}.{}".format(*PARADIGM_FIRMWARE)
+        if self.IsRatioType():
+            return "the {} Paradigm type {}".format(self.typeName, needs)
+        if self.acclimation > 0:
+            return "Acclimation " + needs
+        if version is not None:
             if self.type == ParadigmType.NONFEEDING:
-                return "the NonFeeding Paradigm type needs firmware 2.0.0"
+                return "the NonFeeding Paradigm type " + needs
             if max(self.LegacyFields()[2:]) > MAX_MS_1_0_5:
-                return "times above 65535 ms need firmware 2.0.0"
+                return "times above 65535 ms need DFM firmware {}.{}.{}".format(*PARADIGM_FIRMWARE)
         return None
 
     def LegacyFields(self):
-        """(frequency, pulse width, decay, delay, max time on) for firmware before 4.0.0 and V2 DFMs."""
+        """(frequency, pulse width, decay, delay, max time on) for firmware 1.0.5 and V2 DFMs."""
         g = self.Get
         if self.type == ParadigmType.CLOSEDLOOP:
             return self.frequency, self.pulseWidth, g("HoldMs"), 0, g("MaxOnMs")

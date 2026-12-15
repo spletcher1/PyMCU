@@ -20,6 +20,17 @@ _Avoid_: Channel
 The board with ID 99 that records temperature, humidity and light and switches relays and output pins.
 _Avoid_: EnvMon, EVM (in user-facing text)
 
+**Dual-mode firmware**:
+DFM firmware 4.0.2 and later, which starts in 1.0.5 mode and runs Paradigms only once PyMCU has switched it.
+
+**1.0.5 mode**:
+The state a dual-mode DFM starts in. On the bus it can't be told from a 1.0.5 board, except that it answers the version request with `1.9.0`.
+_Avoid_: Legacy mode, compatibility mode
+
+**Paradigm mode**:
+The state PyMCU 4.0.2 switches a dual-mode DFM to, in which it takes the Paradigm instruction and sends 127-byte Status records.
+_Avoid_: v4 mode
+
 ## Programs
 
 **Program**:
@@ -81,7 +92,7 @@ What a Well must produce for its next Activation under progressive ratio or fixe
 _Avoid_: Lick threshold, ratio threshold
 
 **Counter**:
-What a ratio Paradigm's Requirement counts: Contact (the default from PyMCU 4.0.1), the milliseconds of Contact outside the Well's own Activations, added up across bouts (DFM firmware 4.0.1; the rule of progressive ratio before 4.0.0); or Events (as in firmware 4.0.0).
+What a ratio Paradigm's Requirement counts: Contact (the default from PyMCU 4.0.1), the milliseconds of Contact outside the Well's own Activations, added up across bouts (DFM firmware 4.0.2; the rule of the old progressive ratio); or Events.
 _Avoid_: Licks, lick-based (the DFM does not detect licks; what it counted then was milliseconds of Contact)
 
 **Series**:

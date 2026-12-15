@@ -4,7 +4,7 @@
 Two DFMs (IDs 1 and 2), each with six two-well choice chambers (Linkage 1,1,2,2,...). Feeding on
 a chamber's A well (1A, 2A ...) earns light for both its LEDs under a ProgressiveRatio Paradigm
 counting Events (Counter: Events, Arithmetic, FirstRequirement 1, Step 5, ActivationMs 500) that starts with 10 Acclimation
-Activations; the B wells are Off. Two hours, firmware 4.0.0.
+Activations; the B wells are Off. Two hours, firmware 4.0.2.
 
 - Flies are simulated bout by bout and lick by lick. A fly's urge to feed from the A well is
   renewed by each Activation and fades while it works for the next, so as the Requirement grows
@@ -13,7 +13,7 @@ Activations; the B wells are Off. Two hours, firmware 4.0.0.
 - The DFM's signal is built ms by ms (resting level, noise, licks) and averaged over 128 scans,
   as the firmware does. Contact, Events, Acclimation and the progressive ratio follow the rules
   in docs/ProgramFormat.md, ms by ms.
-- The resulting 127-byte firmware 4.0.0 records go through PyMCU's own record parser, DFM
+- The resulting 127-byte firmware 4.0.2 records go through PyMCU's own record parser, DFM
   bookkeeping and data-file writer, so the files are what an MCU would write.
 
 Beside the recording, a _truth folder lists every simulated bout and Activation and a summary
@@ -416,7 +416,7 @@ def SimulateDFM(rng, dfmID, totalRecords, adaptive=None):
 
 
 def Records(dfmID, wells, onMs, snapshot, state, number, first, last):
-    """The firmware 4.0.0 Status records first to last (from 1), as PacketManager.h lays them out."""
+    """The firmware 4.0.2 Status records first to last (from 1), as PacketManager.h lays them out."""
     out = b""
     for r in range(first, last + 1):
         i = r - 1
@@ -468,7 +468,7 @@ def main():
     dfms = {}
     for ID in DFM_IDS:
         d = DFM.DFM(ID, Enums.DFMTYPE.PLETCHERV3, FakeMP())
-        d.firmwareVersion, d.isVersionGetNeeded, d.DFMSubType = "4.0.0", False, Enums.DFMSUBTYPE.V2
+        d.firmwareVersion, d.isVersionGetNeeded = "4.0.2", False
         dfms[ID] = d
     program = Program.MCUProgram()
     text = PROGRAM.format(start=args.start, minutes=MINUTES, activation=ACTIVATION_MS, first=FIRST_REQUIREMENT,

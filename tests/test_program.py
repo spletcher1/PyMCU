@@ -244,8 +244,8 @@ class OldFormat(unittest.TestCase):
             "OptoTest2_ClosedLoop.txt": (Paradigm.ParadigmType.CLOSEDLOOP, None, 1),
             "OptoTest3_FixedInterval.txt": (Paradigm.ParadigmType.FIXEDINTERVAL, None, 1),
             "OptoTest4_NonFeeding.txt": (Paradigm.ParadigmType.NONFEEDING, None, 1),
-            "OptoTest5_ProgressiveRatio.txt": (Paradigm.ParadigmType.PROGRESSIVERATIO, "the ProgressiveRatio Paradigm type needs firmware 4.0.0", 1),
-            "OptoTest6_TrainingFirst.txt": (Paradigm.ParadigmType.FIXEDRATIO, "the FixedRatio Paradigm type needs firmware 4.0.0", 1),
+            "OptoTest5_ProgressiveRatio.txt": (Paradigm.ParadigmType.PROGRESSIVERATIO, "the ProgressiveRatio Paradigm type needs DFM firmware 4.0.2", 1),
+            "OptoTest6_TrainingFirst.txt": (Paradigm.ParadigmType.FIXEDRATIO, "the FixedRatio Paradigm type needs DFM firmware 4.0.2", 1),
             "OptoLidOutputTest.txt": (Paradigm.ParadigmType.OPENLOOP, None, 15),
         }
         for name, (paradigmType, needs, intervals) in expected.items():
@@ -326,16 +326,15 @@ class Timing(unittest.TestCase):
         program, ok = LoadFile("ParadigmExamples.txt")
         self.assertTrue(ok, program.loadError)
         self.assertEqual(program.FirmwareNeeded(2), [])
-        # DFMs 5 to 7 count contact, the default, which needs 4.0.1; DFM 8 counts Events, which
-        # run on 4.0.0; DFM 6 does both.
-        contact = "counting contact (Counter: Contact, the {} default) needs firmware 4.0.1; with 'Counter: Events' it runs on 4.0.0"
-        pr, fr = contact.format("ProgressiveRatio"), contact.format("FixedRatio")
+        # DFMs 5 to 8 run ratio types, whether they count Contact or Events.
+        pr = "the ProgressiveRatio Paradigm type needs DFM firmware 4.0.2"
+        fr = "the FixedRatio Paradigm type needs DFM firmware 4.0.2"
         self.assertEqual(program.FirmwareNeeded(5), [pr])
-        self.assertEqual(program.FirmwareNeeded(6), [fr, "the FixedRatio Paradigm type needs firmware 4.0.0"])
-        self.assertEqual(program.FirmwareNeeded(8), ["the ProgressiveRatio Paradigm type needs firmware 4.0.0"])
-        for dfm, reasons in ((5, [pr]), (6, [fr]), (7, [pr]), (8, [])):
-            self.assertEqual(program.FirmwareNeeded(dfm, (4, 0, 0)), reasons, dfm)
-            self.assertEqual(program.FirmwareNeeded(dfm, (4, 0, 1)), [], dfm)
+        self.assertEqual(program.FirmwareNeeded(6), [fr])
+        self.assertEqual(program.FirmwareNeeded(8), [pr])
+        for dfm in (5, 6, 7, 8):
+            self.assertTrue(program.FirmwareNeeded(dfm, (1, 0, 5)), dfm)
+            self.assertEqual(program.FirmwareNeeded(dfm, (4, 0, 2)), [], dfm)
 
     def test_schedule_examples(self):
         # Each program type, keep-state across a threshold change, Adaptive and the Environmental Monitor.
@@ -353,14 +352,15 @@ class Timing(unittest.TestCase):
         self.assertEqual([i.paradigm.name for i in dfm4], ["PR", "PR"])
         self.assertEqual([i.optoValues[0] for i in dfm4], [20, 30])
         self.assertEqual(program.theInstructionSets[99].instructionSetType, Enums.INSTRUCTIONSETTYPE.CIRCADIAN)
-        self.assertEqual(program.FirmwareNeeded(4, (4, 0, 0))[0][:16], "counting contact")
+        self.assertEqual(program.FirmwareNeeded(4, (1, 0, 5)), ["the ProgressiveRatio Paradigm type needs DFM firmware 4.0.2"])
+        self.assertEqual(program.FirmwareNeeded(4, (4, 0, 2)), [])
         self.assertEqual(program.FirmwareNeeded(1, (1, 0, 5)), [])
-        # Firmware 1.0.5 also can't take NonFeeding or times above 65535 ms; 2.0.1 can.
+        # Firmware 1.0.5 also can't take NonFeeding or times above 65535 ms; 4.0.2 can.
         program, ok = Load("[Paradigm NF]\nType: NonFeeding\nOnDelayMs: 500\n[DFM]\nID: 1\nInterval: NF, Lit, {}, 10".format(WELLS))
         self.assertTrue(ok, program.loadError)
         self.assertEqual(program.FirmwareNeeded(1), [])
-        self.assertEqual(program.FirmwareNeeded(1, (2, 0, 1)), [])
-        self.assertEqual(program.FirmwareNeeded(1, (1, 0, 5)), ["the NonFeeding Paradigm type needs firmware 2.0.0"])
+        self.assertEqual(program.FirmwareNeeded(1, (4, 0, 2)), [])
+        self.assertEqual(program.FirmwareNeeded(1, (1, 0, 5)), ["the NonFeeding Paradigm type needs DFM firmware 4.0.2"])
 
 
 class WholeMinutes(unittest.TestCase):

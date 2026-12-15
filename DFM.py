@@ -18,6 +18,10 @@ import StatusPacket
 
 # Seconds to wait before retrying commands that a DFM did not acknowledge.
 COMMAND_RETRY_INTERVAL = 1.0
+# The firmware version before it is read.
+INITIAL_VERSION = "0.0.0"
+# The command name for the mode request in the command-trouble messages.
+MODE_SWITCH = "switch to Paradigm mode"
 # A command that fails this many times in a row, or is still waiting after this many seconds,
 # is reported as an error.
 COMMAND_FAILURES_REPORTED = 3
@@ -31,10 +35,6 @@ def StartingBaseline(total, count):
     """The mean of count readings that add up to total, rounded half up to a whole count (the
     Starting baseline of docs/adaptive-baseline-plan.md, from the first 10 records)."""
     return (2*int(total) + int(count)) // (2*int(count))
-
-def UsesV2Instructions(version):
-    # Firmware 2.0.0 and later take 4-byte decay, delay and max time on.
-    return COMM.FirmwareVersionTuple(version) >= (2, 0, 0)
 
 # Message and new status for each kind of failed read.
 READ_FAILURES = {
@@ -76,9 +76,9 @@ class DFM:
         self.MP = mp
         self.ID=id
         self.DFMType = dfmType
-        ## Firmware 1.0.5 until the version is read. Those boards don't answer the request, so
-        ## this is also what they end up with.
-        self.DFMSubType = Enums.DFMSUBTYPE.V1_0_5
+        ## False once the firmware is known to be one PyMCU doesn't drive (test builds 2.0.0 to
+        ## 4.0.1): the DFM is then sent nothing (CheckStatusV3) and its reads are skipped.
+        self.isSupported = True
         self.outputFile = "DFM" + str(self.ID) + "_0.csv"
         self.outputFileIncrementor=0
         self.status = Enums.CURRENTSTATUS.UNDEFINED
@@ -92,7 +92,7 @@ class DFM:
         self.currentLinkage = array.array("i",[1,2,3,4,5,6,7,8,9,10,11,12])
         self.baselineSamples=0
         self.baselineSums=[0]*12
-        # The recording's Baseline sets (Baselines.csv), and for firmware before 4.0.0 the number of
+        # The recording's Baseline sets (Baselines.csv), and for firmware 1.0.5 the number of
         # the last one acknowledged.
         self.baselineSets=[]
         self.ackedBaselineSet=None
@@ -101,13 +101,13 @@ class DFM:
         # tracker, made once the Starting baseline is complete.
         self.adaptiveSettings=None
         self.tracker=None
-        # Firmware before 4.0.0 doesn't report which instruction it runs, so its records take the
+        # Firmware 1.0.5 doesn't report which instruction it runs, so its records take the
         # Baselines of the last instruction it acknowledged.
         self.ackedBaseline=None
         self.isOlderFirmwareNoticeGiven=False
         self.currentInstruction = Instruction.DFMInstruction()
         self.currentPosition = (None, None)
-        # Firmware 4.0.0 repeats the number of the instruction in use in every record. Starting
+        # Paradigm mode repeats the number of the instruction in use in every record. Starting
         # at a random number makes a number left over from an earlier run unlikely to match.
         self.instructionNumber = random.randint(1, 0xFFFF)
         self.instructionInfo = collections.OrderedDict()
@@ -151,7 +151,7 @@ class DFM:
         self.retryTime=0.0
         if(self.DFMType==Enums.DFMTYPE.PLETCHERV3):
             # Narrowed down once the firmware version is known.
-            self.currentDFMErrors = DFMErrors.DFMErrors(DFMErrors.V3_ERROR_DISPLAY_BEFORE_3_5_0)
+            self.currentDFMErrors = DFMErrors.DFMErrors(DFMErrors.ERROR_DISPLAY_1_0_5)
         else:
             self.currentDFMErrors = DFMErrors.DFMErrors()
         self.reportedOptoFrequency=0
@@ -163,7 +163,7 @@ class DFM:
         self.reportedHumidity=1.0
         self.reportedLUX=0
         self.reportedVoltsIn=1.0
-        self.firmwareVersion="0.0.0"
+        self.firmwareVersion=INITIAL_VERSION
         if(self.DFMType==Enums.DFMTYPE.PLETCHERV2):
             self.theOptoLid = OptoLid.OptoLid()
 
@@ -271,8 +271,8 @@ class DFM:
 
     def _SendTrackedBaseline(self,sp):
         """Rule 7: the running Interval's instruction again, with Thresholds on the Tracked baselines,
-        under a new number and keeping the Wells' Paradigm state. Only firmware 4.0.0 and later,
-        whose records say which instruction they ran; older firmware would reset its light rules."""
+        under a new number and keeping the Wells' Paradigm state. Only in Paradigm mode,
+        whose records say which instruction they ran; firmware 1.0.5 would reset its light rules."""
         index, cycle = self.currentPosition
         info = self.instructionInfo.get(self.instructionNumber)
         if(index is None or self.isOutputsOn or info is None or info.baseline is None
@@ -320,9 +320,10 @@ class DFM:
                 # DFM's fault, so the one record that reports it is cleaned up and the box stays clear.
                 errorFlags &= ~DFMErrors.P_TYPE_MASK
                 self.maskProbeError = False
-            if not isRecording:
+            if(not isRecording and self.currentDFMErrors.display is DFMErrors.ERROR_DISPLAY_PARADIGM):
                 # Packets aren't kept then, so an overflow loses nothing. It is also certain
                 # when the MCU asks for the latest packet only, as nothing drains the buffer.
+                # On firmware 1.0.5 bit 1 is No Ack, which is still reported.
                 errorFlags &= ~DFMErrors.OVERFLOW_MASK
             self.currentDFMErrors.UpdateErrors(errorFlags)
             # Each error is reported when it appears, not again for every record that still has it.
@@ -332,8 +333,8 @@ class DFM:
             self.lastErrorFlags = errorFlags
 
     def _ReportErrorBit(self,sp,bit):
-        if(bit == 1 and self.currentDFMErrors.display is DFMErrors.V3_ERROR_DISPLAY):
-            # Firmware 3.5.0 and later: records were overwritten on the DFM, so they are gone.
+        if(bit == 1 and self.currentDFMErrors.display is DFMErrors.ERROR_DISPLAY_PARADIGM):
+            # Paradigm mode: records were overwritten on the DFM, so they are gone.
             self.NewMessage(self.ID,sp.packetTime,sp.recordIndex,
                             "DFM {}'s record buffer overflowed: records were overwritten before they could be read, so data was lost.".format(self.ID),
                             Enums.MESSAGETYPE.ERROR)
@@ -369,6 +370,8 @@ class DFM:
             # Each packet on its own: the DFM has already dropped them, so one that can't be
             # processed mustn't take the rest of the read with it.
             try:
+                if(sp.processResult == Enums.PROCESSEDPACKETRESULT.OKAY):
+                    self._CheckRecordFormat(sp)
                 self._ProcessPacket(sp,saveDataToQueue,theMessageType,newPackets,repeated)
             except Exception as e:
                 print(f"Packet processing exception ({self.ID}): {e!r}")
@@ -417,17 +420,26 @@ class DFM:
         else:
             self._AcceptPacket(sp,saveDataToQueue,newPackets)
 
-    def _AcceptPacket(self,sp,saveDataToQueue,newPackets):
-        """A packet seen for the first time: checked against the last index, then stored, or held
-        while the DFM's count is worked out after a restart."""
+    def _CheckRecordFormat(self,sp):
+        """A record of the other size than this DFM's firmware sends. Checked for every record
+        read, as a restarted board's first records can look like resends of earlier ones."""
         if(self.DFMType==Enums.DFMTYPE.PLETCHERV3 and not self.isVersionGetNeeded
                 and sp.isV4 != COMM.UsesParadigmFirmware(self.firmwareVersion)):
             # The reader read the version again when the record size gave it away; this DFM
-            # object still has the old one, which decides the instruction format.
+            # object still has the old one, which decides the instruction format. A board known to
+            # run in Paradigm mode that sends 1.0.5 records restarted (it starts every power-up in
+            # 1.0.5 mode), so it lost its instruction and linkage; reading the version switches it
+            # back. Either way the instruction it holds may not be the one meant for it.
             self.NewMessage(self.ID,datetime.datetime.today(),sp.recordIndex,
                             "DFM {} sent {} records, but its firmware was read as {}. Reading its version again.".format(
-                                self.ID,"4.0.0" if sp.isV4 else "pre-4.0.0",self.firmwareVersion),Enums.MESSAGETYPE.NOTICE)
+                                self.ID,"Paradigm mode" if sp.isV4 else "1.0.5",self.firmwareVersion),Enums.MESSAGETYPE.NOTICE)
             self.isVersionGetNeeded = True
+            self.isInstructionUpdateNeeded = True
+            self.isLinkageSetNeeded = True
+
+    def _AcceptPacket(self,sp,saveDataToQueue,newPackets):
+        """A packet seen for the first time: checked against the last index, then stored, or held
+        while the DFM's count is worked out after a restart."""
         newPackets.append(sp)
         if(saveDataToQueue and self.DFMType==Enums.DFMTYPE.PLETCHERV3):
             if(sp.recordIndex != (self.lastDFMIndex+1)):
@@ -660,25 +672,46 @@ class DFM:
             self.MP.SendOptoState(self.ID,self.theOptoLid.optoStateCol1,self.theOptoLid.optoStateCol2)
 
     def ReadFirmwareVersion(self):
-        # The version decides the instruction packet format. Returns False if the request timed out.
+        """Reads the firmware version, which decides the instruction format, and through the
+        reader switches a dual-mode board to Paradigm mode (DataGetter._ReadVersion). Returns
+        False if the request timed out. isVersionGetNeeded stays set while a board stays in 1.0.5
+        mode, so the switch is tried again and no instruction is sent meanwhile."""
         v = self.MP.GetVersion(self.ID)
         if(v is None):
             return False
+        previous = self.firmwareVersion
         self.firmwareVersion = v.decode("utf-8", errors="replace")
         # No answer means 1.0.5, and that board has just logged the request as an unknown command.
         self.maskProbeError = (v == COMM.LEGACY_VERSION)
-        if(UsesV2Instructions(self.firmwareVersion)):
-            self.DFMSubType = Enums.DFMSUBTYPE.V2
-        else:
-            self.DFMSubType = Enums.DFMSUBTYPE.V1_0_5
         # The meaning of the error bits also depends on the firmware.
         self.currentDFMErrors.display = DFMErrors.V3ErrorDisplay(self.firmwareVersion)
+        support = COMM.FirmwareSupport(v)
+        if(previous != INITIAL_VERSION and previous != self.firmwareVersion):
+            # Another firmware or mode than before: the DFM restarted or was swapped, so it has
+            # lost its instruction and linkage (or never had them, while it waited for the switch).
+            self.isInstructionUpdateNeeded = True
+            self.isLinkageSetNeeded = True
+        if(support == Enums.FIRMWARESUPPORT.SWITCH_NEEDED):
+            # The mode request wasn't acknowledged. Reported once, after three tries.
+            self._CommandFailed(MODE_SWITCH)
+            self.isVersionGetNeeded = True
+            return True
+        self._CommandSucceeded(MODE_SWITCH)
         self.isVersionGetNeeded = False
+        if(support == Enums.FIRMWARESUPPORT.UNSUPPORTED):
+            if(self.isSupported):
+                self.isSupported = False
+                self.NewMessage(self.ID,datetime.datetime.today(),0,
+                                "DFM {} runs firmware {}, which this PyMCU doesn't drive. Reflash it with DFM firmware {}.".format(
+                                    self.ID,self.firmwareVersion,COMM.PARADIGM_FIRMWARE_TEXT),Enums.MESSAGETYPE.ERROR)
+        else:
+            self.isSupported = True
         return True
 
     def HasPendingCommands(self):
-        """True while the DFM has a buffer reset, instruction or linkage waiting to be sent."""
-        return self.isBufferResetNeeded or self.isInstructionUpdateNeeded or self.isLinkageSetNeeded
+        """True while the DFM has a buffer reset, instruction or linkage waiting to be sent. A DFM
+        on firmware PyMCU doesn't drive is sent nothing, so it has nothing waiting."""
+        return self.isSupported and (self.isBufferResetNeeded or self.isInstructionUpdateNeeded or self.isLinkageSetNeeded)
 
     def CheckStatusV3(self):
         # A DFM that isn't answering, or isn't being read, isn't sent anything: the commands would
@@ -694,14 +727,18 @@ class DFM:
     def SendCommands(self):
         """Sends whatever the DFM is waiting for: its version first, then a buffer reset, its
         instruction and its linkage. Commands that aren't acknowledged are retried, but not on
-        every pass."""
-        if(time.monotonic() < self.retryTime):
+        every pass. A DFM on firmware PyMCU doesn't drive is sent nothing (ReadFirmwareVersion
+        said so)."""
+        if(time.monotonic() < self.retryTime or not self.isSupported):
             return
         isFailed = False
         # Get the version first so the first instruction is sent in the right format.
         if(self.isVersionGetNeeded):
             if self.ReadFirmwareVersion():
                 self._CommandSucceeded("version request")
+                if(self.isVersionGetNeeded):
+                    # Still in 1.0.5 mode: tried again after the retry interval.
+                    isFailed = True
             else:
                 self._CommandFailed("version request")
                 isFailed = True
@@ -722,25 +759,17 @@ class DFM:
             paradigm = self.currentInstruction.paradigm
             number = self.instructionNumber
             if(COMM.UsesParadigmFirmware(self.firmwareVersion)):
-                # 4.0.0 would ignore the Contact counter and count Events. The Program check refuses
-                # that before a start; this catches a board swapped since then. Nothing is sent, so
-                # the DFM keeps its last instruction, and its records still show that one's number.
-                reason = paradigm.FirmwareNeeded(COMM.FirmwareVersionTuple(self.firmwareVersion))
-                if(reason is not None):
-                    self.NewMessage(self.ID,datetime.datetime.today(),0,"DFM {} (firmware {}) can't run this Interval: {}".format(self.ID,self.firmwareVersion,reason),Enums.MESSAGETYPE.ERROR)
-                    isSent = True   # nothing to retry
-                else:
-                    # The Wells keep their Paradigm state while the Paradigm stays the same.
-                    keepState = paradigm.name == self.lastSentParadigmName
-                    isSent = self.MP.SendParadigmInstruction(self.ID, self.currentInstruction, number, keepState)
-                    if isSent:
-                        # Records show the number of the instruction the DFM runs (_CheckRunningInstruction).
-                        if(number != self.ackedInstructionNumber):
-                            self.instructionResends = 0
-                        self.ackedInstructionNumber = number
-                        self.ackedInstructionTime = time.monotonic()
+                # The Wells keep their Paradigm state while the Paradigm stays the same.
+                keepState = paradigm.name == self.lastSentParadigmName
+                isSent = self.MP.SendParadigmInstruction(self.ID, self.currentInstruction, number, keepState)
+                if isSent:
+                    # Records show the number of the instruction the DFM runs (_CheckRunningInstruction).
+                    if(number != self.ackedInstructionNumber):
+                        self.instructionResends = 0
+                    self.ackedInstructionNumber = number
+                    self.ackedInstructionTime = time.monotonic()
             else:
-                # Older firmware misreads what it doesn't know and runs a different rule. The Program
+                # Firmware 1.0.5 misreads what it doesn't know and runs a different rule. The Program
                 # check refuses that before a start; this catches a board swapped since then. Nothing
                 # is sent, so the DFM keeps its last instruction.
                 reason = paradigm.FirmwareNeeded(COMM.FirmwareVersionTuple(self.firmwareVersion))
@@ -748,10 +777,7 @@ class DFM:
                     self.NewMessage(self.ID,datetime.datetime.today(),0,"DFM {} (firmware {}) can't run this Interval: {}".format(self.ID,self.firmwareVersion,reason),Enums.MESSAGETYPE.ERROR)
                     isSent = True   # nothing to retry
                 else:
-                    if(self.DFMSubType == Enums.DFMSUBTYPE.V2):
-                        isSent = self.MP.SendInstructionDFMV2_0(self.ID, self.currentInstruction)
-                    else:
-                        isSent = self.MP.SendInstructionDFMV1_0_5(self.ID, self.currentInstruction)
+                    isSent = self.MP.SendInstructionDFMV1_0_5(self.ID, self.currentInstruction)
                     if isSent:
                         self._OlderFirmwareInstructionAcked(number)
             if isSent:
@@ -777,7 +803,7 @@ class DFM:
             self.retryTime = time.monotonic() + COMMAND_RETRY_INTERVAL
 
     def _OlderFirmwareInstructionAcked(self,number):
-        """Records from firmware before 4.0.0 don't say which instruction they ran, so they take the
+        """Records from firmware 1.0.5 don't say which instruction they ran, so they take the
         Baselines of the last one acknowledged. Such a board resets its light rules on every
         instruction, so under Baseline: Adaptive it gets the Tracked baselines only with each new
         Interval or Cycle (docs/adaptive-baseline-plan.md, rule 10); that is said once."""
@@ -837,7 +863,7 @@ class DFM:
                                 self.ID,self._CommandDescription(name),time.monotonic()-trouble[0]),Enums.MESSAGETYPE.NOTICE)
 
     def _CheckRunningInstruction(self,packets):
-        """Firmware 4.0.0 repeats the number of the instruction it runs in every record. The newest
+        """Paradigm mode repeats the number of the instruction it runs in every record. The newest
         record (in a reply that wasn't full) of a read made after the last instruction was
         acknowledged must show that number. If it doesn't, the DFM lost the instruction or never
         applied it, so it is sent again."""

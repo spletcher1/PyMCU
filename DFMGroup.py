@@ -493,10 +493,11 @@ class DFMGroup:
 
     def CheckProgramCompatibility(self):
         """Why the loaded Program can't run on the DFMs present: one line per DFM, or an empty
-        list. Each DFM is checked against its own firmware (read at connection): ratio types and
-        Acclimation need 4.0.0, counting Contact (the ratio types' default) needs 4.0.1, and a 1.0.5 board also can't take the
-        NonFeeding type or times above 65535 ms. A V2 (I2C) DFM runs the old settings, so only what
-        needs 4.0.0 or later counts."""
+        list. Each DFM is checked against its own firmware (read at connection): firmware 1.0.5
+        can't run the ratio types, Acclimation, the NonFeeding type or times above 65535 ms, which
+        need 4.0.2. A board on test firmware 2.0.0 to 4.0.1 can't run anything until it is
+        reflashed, and a 4.0.2 board that hasn't switched to Paradigm mode runs nothing yet. A V2
+        (I2C) DFM runs the old settings, so only the ratio types and Acclimation count."""
         problems = []
         for ID, d in sorted(self.theDFMs.items()):
             if(d.DFMType==Enums.DFMTYPE.ENVMONV3):
@@ -505,6 +506,15 @@ class DFMGroup:
                 needed = self.currentProgram.FirmwareNeeded(ID)
                 if(needed):
                     problems.append("DFM {} is a V2 DFM, which can't run: {}".format(ID, "; ".join(needed)))
+                continue
+            support = COMM.FirmwareSupport(d.firmwareVersion)
+            if(support == Enums.FIRMWARESUPPORT.UNSUPPORTED and d.firmwareVersion != DFM.INITIAL_VERSION):
+                problems.append("DFM {} (firmware {}): reflash it with DFM firmware {}".format(
+                    ID, d.firmwareVersion, COMM.PARADIGM_FIRMWARE_TEXT))
+                continue
+            if(support == Enums.FIRMWARESUPPORT.SWITCH_NEEDED):
+                problems.append("DFM {} (firmware {}) hasn't switched to Paradigm mode yet: try again shortly, or switch it off and on".format(
+                    ID, d.firmwareVersion))
                 continue
             needed = self.currentProgram.FirmwareNeeded(ID, COMM.FirmwareVersionTuple(d.firmwareVersion))
             if(needed):

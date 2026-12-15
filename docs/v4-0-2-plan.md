@@ -109,7 +109,7 @@ What the two sides promise each other:
 Each stage ends when its criterion holds. Bench checks need real boards; everything else runs on a PC. F stages are DFMV3_V2, built on `LickBasedPR`; P stages are PyMCU `v4_Dev`. F1 and P2 can run in parallel.
 
 **F1 – Translation, tested against the 1.0.5 code.**
-- Work: a new hardware-free `src/Instruction105.c` and `src/Instruction105.h` ([Translation](#translating-the-41-byte-instruction)), and `tests/test_instruction105.c`, built by `tests/run_tests.py`.
+- Work: a new hardware-free `src/Mode105.c` and `src/Mode105.h` ([Translation](#translating-the-41-byte-instruction)), and `tests/test_mode105.c`, built by `tests/run_tests.py`.
 - Done when: the test passes. It drives the 1.0.5 rule code and the translated Paradigm with the same signals and finds the same LED mask on every millisecond, and the golden 41-byte frame parses to the expected `ParadigmInstruction`.
 
 **F2 – The 56-byte record and the ring.**
@@ -138,9 +138,9 @@ Each stage ends when its criterion holds. Bench checks need real boards; everyth
 
 ### Version and modes
 
-- `static uint8_t paradigmMode` in `src/UART2.c` is 0 at start-up. Nothing in flash or EEPROM keeps it. `IsParadigmMode()` exposes it to `PacketManager.c`.
+- `static uint8_t paradigmMode` in `src/PacketManager.c`, which owns the ring it decides, is 0 at start-up. Nothing in flash or EEPROM keeps it. `IsParadigmMode()` exposes it to `UART2.c` and `WaitTimer.c`; `SwitchToParadigmMode()` sets it.
 - `VersionToUART2()` (`UART2.c:135-142`) sends `1.9.0` in 1.0.5 mode and `4.0.2` in Paradigm mode.
-- Define both strings in one place, `FIRMWARE_VERSION` and `MODE_1_0_5_VERSION`. `1.9.0` stays the 1.0.5-mode answer in every later dual-mode release, so PyMCU never needs to know more than one.
+- Define both strings in one place each: `FIRMWARE_VERSION` in `UART2.c` and `MODE105_VERSION` in `Mode105.h`. `1.9.0` stays the 1.0.5-mode answer in every later dual-mode release, so PyMCU never needs to know more than one.
 
 ### Requests by mode
 
@@ -162,7 +162,7 @@ Each stage ends when its criterion holds. Bench checks need real boards; everyth
 
 ### Translating the 41-byte instruction
 
-`Instruction105.c` holds `uint8_t ParseInstruction105(const uint8_t *frame, int length, ParadigmInstruction *out)`. It returns 0 for a decoded length other than 41. It is hardware-free, so the PC test links it with `LEDControl.c`.
+`Mode105.c` holds `uint8_t ParseInstruction105(const uint8_t *decoded, uint16_t length, ParadigmInstruction *out)`, with `ErrorsFor105()`, `FillRecord105()` and `Checksum32()`. The parser returns 0 for a decoded length other than 41. The module is hardware-free, so the PC test links it with `LEDControl.c`.
 
 The frame, decoded and big-endian (DFMV3 `UART2.c:224-254` at `v1.0.5`):
 
@@ -247,7 +247,7 @@ The next record captured is 127 bytes, with the next index.
 
 ### Firmware tests
 
-`tests/run_tests.py` also builds `tests/test_instruction105.c` with `src/Instruction105.c`, `src/LEDControl.c` and `tests/ref_ledcontrol_105.c`.
+`tests/run_tests.py` also builds `tests/test_mode105.c` with `src/Mode105.c`, `src/LEDControl.c` and `tests/ref_ledcontrol_105.c`.
 
 `tests/ref_ledcontrol_105.c` is DFMV3 `v1.0.5` `LEDControl.c`'s four `UpdateLED…` functions and `SetLEDParams()`, copied with as few changes as possible. Its globals are shimmed so it reads the same `CurrentValues` and reports a 12-bit mask per millisecond. Name the source commit in the file.
 

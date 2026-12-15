@@ -23,7 +23,6 @@ class COMMANDTYPE(Enum):
     SET_GET_NORMALSTATUS=21
     FIND_DFM=22
     INSTRUCTION_V1_0_5=23
-    INSTRUCTION_V2=24
     GET_VERSION=25
     INSTRUCTION_PARADIGM=26
 
@@ -87,8 +86,9 @@ class DFMTYPE(Enum):
     PLETCHERV3=3
     ENVMONV3=4
 
-# Which instruction format a V3 DFM takes: firmware 1.0.5 (2-byte times, nothing was ever
-# released as "1.5") or 2.0.0 and later (4-byte times).
-class DFMSUBTYPE(Enum):
-    V1_0_5=1
-    V2=2
+# How PyMCU drives a V3 DFM, from its firmware version (COMM.FirmwareSupport).
+class FIRMWARESUPPORT(Enum):
+    V1_0_5=1         # Firmware 1.0.5: 41-byte instruction, 56-byte records
+    SWITCH_NEEDED=2  # Firmware 4.0.2 or later in 1.0.5 mode ("1.9.0"): send the mode request
+    PARADIGM=3       # Firmware 4.0.2 or later in Paradigm mode
+    UNSUPPORTED=4    # Test firmware 2.0.0 to 4.0.1, or a garbled version: reflash with 4.0.2

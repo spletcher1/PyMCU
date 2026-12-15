@@ -21,11 +21,14 @@ from StatusPacket import Checksum32
 # Shared with DFMV3_V2 tests/test_ledcontrol.c: both sides must agree on these bytes.
 GOLDEN_INSTRUCTION = ("05f701020401010028000800640003000001f400000000000000010000000a000000c8"
                       "0014fffeffff001e03ff03ff03ff03ff03ff03ff03ff03fffffff05f")
-# The old instruction (0xFD) for firmware before 4.0.0, derived with struct: ID 5, dark on, 40 Hz,
-# 8 ms, ClosedLoop with HoldMs 1000 and MaxOnMs 2000, thresholds 20, On, Off, 30, then eight at
-# 1023. Firmware 1.0.5 takes 2-byte times (41 bytes), 2.0.0 and later 4-byte times (47 bytes).
+# The 41-byte instruction (0xFD) of firmware 1.0.5, which 4.0.2 also takes in 1.0.5 mode (DFMV3_V2
+# tests/test_mode105.c), derived with struct: ID 5, dark on, 40 Hz, 8 ms, ClosedLoop with HoldMs
+# 1000 and MaxOnMs 2000, thresholds 20, On, Off, 30, then eight at 1023.
 GOLDEN_1_0_5 = "05fd010028000803e8000007d000140000ffff001e03ff03ff03ff03ff03ff03ff03ff03fffffff2cb"
-GOLDEN_2_0_0 = "05fd0100280008000003e800000000000007d000140000ffff001e03ff03ff03ff03ff03ff03ff03ff03fffffff2cb"
+# Record56() with its defaults: what firmware 1.0.5, and 4.0.2 in 1.0.5 mode, send (also pinned in
+# DFMV3_V2 tests/test_mode105.c).
+GOLDEN_RECORD_1_0_5 = ("05000032000032800033000033800034000034800035000035800036000036800037000037"
+                       "800100000003002800080100000007fffffa49")
 
 
 def PR10():
@@ -36,7 +39,7 @@ def PR10():
 
 
 def Contact():
-    """The 3.5.2 progressive ratio: 1 s more contact for each Activation, after 10 Acclimation Activations."""
+    """A progressive ratio counting Contact: 1 s more for each Activation, after 10 Acclimation Activations."""
     items = [("Type", "ProgressiveRatio", 2), ("Counter", "Contact", 3), ("ActivationMs", "500", 4),
              ("FirstRequirement", "1000", 5), ("Step", "1000", 6), ("Acclimation", "10", 7)]
     return Paradigm.Paradigm.FromSettings("Contact", items, 1)
@@ -49,14 +52,14 @@ def ClosedLoop():
     return instruct
 
 
-def OldFrame(instruct, timingSize, dfmID=5):
-    packet = bytes([dfmID, COMM.INSTRUCTION_REQUEST]) + COMM.InstructionPayload(instruct, timingSize)
+def OldFrame(instruct, dfmID=5):
+    packet = bytes([dfmID, COMM.INSTRUCTION_REQUEST]) + COMM.InstructionPayload(instruct)
     return packet + Checksum32(packet).to_bytes(4, "big")
 
 
 def Record(dfmID=5, index=7, number=258, paradigmType=4, phases=0x001, wells=None, onMs=None, activations=None,
            requirement=None, progress=None):
-    """A 127-byte Status record laid out as firmware 4.0.0 sends it (PacketManager.h)."""
+    """A 127-byte Status record laid out as firmware 4.0.2 sends it in Paradigm mode (PacketManager.h)."""
     wells = wells or [100 + w for w in range(12)]
     body = bytes([dfmID, 0]) + struct.pack(">HBH", number, paradigmType, phases)
     body += struct.pack(">12H", *wells) + struct.pack(">HH", 512, 0x003)
@@ -68,14 +71,14 @@ def Record(dfmID=5, index=7, number=258, paradigmType=4, phases=0x001, wells=Non
     return body + Checksum32(body).to_bytes(4, "big")
 
 
-def Record56(dfmID=5, index=7, errorFlags=0, wells=None, training=(), frequency=40, pulseWidth=8, dark=1):
-    """A 56-byte Status record as firmware 1.0.5 to 3.5.0 sends it (PacketManager.h): each Well a
-    3-byte sum of 128 scans, which PyMCU shifts right by 7. From 2.0.0 the top bit of a Well is set
-    while it is in training; PyMCU drops it."""
+def Record56(dfmID=5, index=7, errorFlags=0, wells=None, frequency=40, pulseWidth=8, dark=1):
+    """A 56-byte Status record as firmware 1.0.5 sends it, and 4.0.2 in 1.0.5 mode (DFMV3 and
+    DFMV3_V2 src/PacketManager.h, Mode105.c): each Well a 3-byte sum of 128 scans, which PyMCU
+    shifts right by 7."""
     wells = wells or [100 + w for w in range(12)]
     body = bytes([dfmID, errorFlags])
-    for w, value in enumerate(wells):
-        body += ((value << 7) | (0x800000 if w in training else 0)).to_bytes(3, "big")
+    for value in wells:
+        body += (value << 7).to_bytes(3, "big")
     body += (512 << 7).to_bytes(3, "big")   # supply voltage reading
     body += struct.pack(">HHHB", 0x0003, frequency, pulseWidth, dark)
     body += struct.pack(">I", index)
@@ -90,10 +93,9 @@ class Instructions(unittest.TestCase):
         frame = packet + Checksum32(packet).to_bytes(4, "big")
         self.assertEqual(frame.hex(), GOLDEN_INSTRUCTION)
 
-    def test_golden_old_frames(self):
-        self.assertEqual(OldFrame(ClosedLoop(), 2).hex(), GOLDEN_1_0_5)
-        self.assertEqual(OldFrame(ClosedLoop(), 4).hex(), GOLDEN_2_0_0)
-        self.assertEqual((len(bytes.fromhex(GOLDEN_1_0_5)), len(bytes.fromhex(GOLDEN_2_0_0))), (41, 47))
+    def test_golden_1_0_5_frame(self):
+        self.assertEqual(OldFrame(ClosedLoop()).hex(), GOLDEN_1_0_5)
+        self.assertEqual(len(bytes.fromhex(GOLDEN_1_0_5)), 41)
 
     def test_baseline_moves_thresholds_not_on_off(self):
         instruct = Instruction.DFMInstruction(Enums.DARKSTATE.OFF, PR10())
@@ -102,37 +104,35 @@ class Instructions(unittest.TestCase):
         payload = COMM.ParadigmInstructionPayload(instruct, 1, False)
         self.assertEqual(struct.unpack(">3H", payload[33:39]), (120, COMM.THRESHOLD_ON, COMM.THRESHOLD_OFF))
 
-    def test_old_firmware_gets_old_settings(self):
+    def test_1_0_5_gets_old_settings(self):
         nonFeeding = Paradigm.Paradigm.FromSettings("NF", [("Type", "NonFeeding", 2), ("OnDelayMs", "500", 3)], 1)
         instruct = Instruction.DFMInstruction(Enums.DARKSTATE.OFF, nonFeeding)
-        payload = COMM.InstructionPayload(instruct, 4)
-        frequency, pulseWidth, decay, delay, maxTimeOn = struct.unpack(">HHIII", payload[1:17])
-        self.assertEqual((frequency, pulseWidth, decay, delay, maxTimeOn), (40, 8 | 0x8000, 0xFFFFFFFF, 500, 0))
+        payload = COMM.InstructionPayload(instruct)
+        self.assertEqual(len(payload), 35)   # 41 bytes less ID, command and checksum
+        frequency, pulseWidth, decay, delay, maxTimeOn = struct.unpack(">5H", payload[1:11])
+        self.assertEqual((frequency, pulseWidth, decay, delay, maxTimeOn), (40, 8 | 0x8000, 0xFFFF, 500, 0))
 
-    def test_firmware_needed_per_generation(self):
+    def test_firmware_needed(self):
         nonFeeding = Paradigm.Paradigm.FromSettings("NF", [("Type", "NonFeeding", 2), ("OnDelayMs", "500", 3)], 1)
         hold70 = Paradigm.Paradigm("Hold70", Paradigm.ParadigmType.CLOSEDLOOP, {"HoldMs": 70000})
         closedLoop = ClosedLoop().paradigm
+        # A V2 DFM (no version) runs the old settings without the 1.0.5 limits.
         for paradigm in (nonFeeding, hold70, closedLoop):
             self.assertIsNone(paradigm.FirmwareNeeded())
-            self.assertIsNone(paradigm.FirmwareNeeded((2, 0, 1)))
-            self.assertIsNone(paradigm.FirmwareNeeded((4, 0, 0)))
+            self.assertIsNone(paradigm.FirmwareNeeded((4, 0, 2)))
         self.assertIsNone(closedLoop.FirmwareNeeded((1, 0, 5)))
-        self.assertEqual(nonFeeding.FirmwareNeeded((1, 0, 5)), "the NonFeeding Paradigm type needs firmware 2.0.0")
-        self.assertEqual(hold70.FirmwareNeeded((1, 0, 5)), "times above 65535 ms need firmware 2.0.0")
-        for version in (None, (1, 0, 5), (3, 5, 0)):
-            self.assertEqual(PR10().FirmwareNeeded(version), "the ProgressiveRatio Paradigm type needs firmware 4.0.0")
-        for version in ((4, 0, 0), (4, 0, 1)):
-            self.assertIsNone(PR10().FirmwareNeeded(version))
-
-    def test_contact_counter_needs_4_0_1(self):
-        # 4.0.0 would ignore the flag and count Events.
-        for version in (None, (3, 5, 2), (4, 0, 0)):
-            self.assertEqual(Contact().FirmwareNeeded(version),
-                             "counting contact (Counter: Contact, the ProgressiveRatio default) needs firmware 4.0.1; "
-                             "with 'Counter: Events' it runs on 4.0.0")
-        self.assertIsNone(Contact().FirmwareNeeded((4, 0, 1)))
-        self.assertIsNone(Contact().FirmwareNeeded((4, 1, 0)))
+        # 1.9.0 is 4.0.2 in 1.0.5 mode, which runs 1.0.5's rules.
+        for version in ((1, 0, 5), (1, 9, 0)):
+            self.assertEqual(nonFeeding.FirmwareNeeded(version), "the NonFeeding Paradigm type needs DFM firmware 4.0.2")
+            self.assertEqual(hold70.FirmwareNeeded(version), "times above 65535 ms need DFM firmware 4.0.2")
+        for paradigm in (PR10(), Contact()):
+            for version in (None, (1, 0, 5), (1, 9, 0)):
+                self.assertEqual(paradigm.FirmwareNeeded(version), "the ProgressiveRatio Paradigm type needs DFM firmware 4.0.2")
+            for version in ((4, 0, 2), (4, 1, 0)):
+                self.assertIsNone(paradigm.FirmwareNeeded(version))
+        acclimation = Paradigm.Paradigm("A", Paradigm.ParadigmType.FIXEDINTERVAL,
+                                        {"ActivationMs": 500, "LockoutMs": 1000, "Acclimation": 3})
+        self.assertEqual(acclimation.FirmwareNeeded((1, 0, 5)), "Acclimation needs DFM firmware 4.0.2")
 
     def test_contact_counter_flag_and_units(self):
         instruct = Instruction.DFMInstruction(Enums.DARKSTATE.OFF, Contact())
@@ -147,30 +147,34 @@ class Instructions(unittest.TestCase):
 
 
 class Versions(unittest.TestCase):
-    def test_firmware_versions(self):
-        self.assertEqual(COMM.FirmwareVersionTuple(b"4.0.0"), (4, 0, 0))
-        self.assertEqual(COMM.FirmwareVersionTuple("3.5.0"), (3, 5, 0))
-        self.assertEqual(COMM.FirmwareVersionTuple(b"2.0.1"), (2, 0, 1))
+    def test_firmware_version_tuple(self):
+        self.assertEqual(COMM.FirmwareVersionTuple(b"4.0.2"), (4, 0, 2))
+        self.assertEqual(COMM.FirmwareVersionTuple("1.9.0"), (1, 9, 0))
         self.assertEqual(COMM.FirmwareVersionTuple("junk"), ())
         self.assertEqual(COMM.FirmwareVersionTuple(None), ())
-        self.assertTrue(COMM.UsesParadigmFirmware("4.0.0"))
-        self.assertFalse(COMM.UsesParadigmFirmware(b"3.5.0"))
 
-    def test_partial_ack_from_3_5_0(self):
-        self.assertFalse(COMM.SupportsPartialAck(COMM.LEGACY_VERSION))
-        self.assertFalse(COMM.SupportsPartialAck(b"2.0.1"))
-        self.assertFalse(COMM.SupportsPartialAck(b"2.0.2"))   # a 2.0.x hotfix would not have it
-        self.assertTrue(COMM.SupportsPartialAck("3.5.0"))
-        self.assertTrue(COMM.SupportsPartialAck("4.0.0"))
+    def test_firmware_support(self):
+        S = Enums.FIRMWARESUPPORT
+        self.assertIs(COMM.FirmwareSupport(COMM.LEGACY_VERSION), S.V1_0_5)
+        self.assertIs(COMM.FirmwareSupport("1.0.5"), S.V1_0_5)
+        self.assertIs(COMM.FirmwareSupport(b"1.9.0"), S.SWITCH_NEEDED)
+        for version in (b"4.0.2", "4.0.2", b"4.1.0", b"5.0.0"):
+            self.assertIs(COMM.FirmwareSupport(version), S.PARADIGM, version)
+        # Test builds, and anything that isn't a version.
+        for version in (b"2.0.0", b"2.0.1", b"3.5.2", b"4.0.0", b"4.0.1", b"1.0.6", b"junk", b"", "0.0.0", None):
+            self.assertIs(COMM.FirmwareSupport(version), S.UNSUPPORTED, version)
+        self.assertTrue(COMM.UsesParadigmFirmware("4.0.2"))
+        for version in (COMM.LEGACY_VERSION, b"1.9.0", b"4.0.1"):
+            self.assertFalse(COMM.UsesParadigmFirmware(version), version)
 
     def test_error_labels_per_firmware(self):
-        before, after = DFMErrors.V3_ERROR_DISPLAY_BEFORE_3_5_0, DFMErrors.V3_ERROR_DISPLAY
-        for version in ("1.0.5", "2.0.0", "2.0.1", "2.0.2"):
-            self.assertIs(DFMErrors.V3ErrorDisplay(version), before, version)
-        for version in ("3.5.0", "4.0.0"):
-            self.assertIs(DFMErrors.V3ErrorDisplay(version), after, version)
-        self.assertEqual((before[0][0], before[0][2], before[1]), ("No Ack", (0, 1), None))
-        self.assertEqual((after[0][2], after[1][0], after[1][2]), ((0,), "Overflow", (1,)))
+        old, paradigm = DFMErrors.ERROR_DISPLAY_1_0_5, DFMErrors.ERROR_DISPLAY_PARADIGM
+        # 4.0.2 in 1.0.5 mode reports No Ack (and an overflow) on bit 1, as 1.0.5 does.
+        for version in ("1.0.5", "1.9.0"):
+            self.assertIs(DFMErrors.V3ErrorDisplay(version), old, version)
+        self.assertIs(DFMErrors.V3ErrorDisplay("4.0.2"), paradigm)
+        self.assertEqual((old[0], old[1][0], old[1][2]), (None, "No Ack", (1,)))
+        self.assertEqual((paradigm[0][2], paradigm[1][0], paradigm[1][2]), ((0,), "Overflow", (1,)))
 
 
 class Records(unittest.TestCase):
@@ -197,23 +201,28 @@ class Records(unittest.TestCase):
 
     def test_v3_record(self):
         sp = StatusPacket.StatusPacket(0, 5, Enums.DFMTYPE.PLETCHERV3)
-        sp.ProcessStatusPacket(Record56(index=7, errorFlags=0x01, training=(0,)), datetime.datetime(2026, 1, 1))
+        sp.ProcessStatusPacket(Record56(index=7, errorFlags=0x02), datetime.datetime(2026, 1, 1))
         self.assertEqual(sp.processResult, Enums.PROCESSEDPACKETRESULT.OKAY)
         self.assertFalse(sp.isV4)
-        self.assertEqual((sp.recordIndex, sp.errorFlags, sp.darkStatus, sp.optoFrequency, sp.optoPulseWidth), (7, 1, 1, 40, 8))
-        self.assertEqual(list(sp.analogValues), [100 + w for w in range(12)])   # the training flag is dropped
+        self.assertEqual((sp.recordIndex, sp.errorFlags, sp.darkStatus, sp.optoFrequency, sp.optoPulseWidth), (7, 2, 1, 40, 8))
+        self.assertEqual(list(sp.analogValues), [100 + w for w in range(12)])
         self.assertEqual(sp.packetTime, datetime.datetime(2026, 1, 1, 0, 0, 1, 400000))
         data = bytearray(Record56())
         data[5] ^= 0xFF
         sp.ProcessStatusPacket(bytes(data), datetime.datetime(2026, 1, 1))
         self.assertEqual(sp.processResult, Enums.PROCESSEDPACKETRESULT.CHECKSUMERROR)
 
-    def test_v3_training_flag_dropped(self):
-        body = bytes([5, 0]) + (0x800000 | (500 << 7)).to_bytes(3, "big") + bytes(33) + bytes(9) + (1).to_bytes(4, "big")
-        data = body + Checksum32(body).to_bytes(4, "big")
+    def test_golden_1_0_5_record(self):
+        # The record DFMV3_V2's test builds with FillRecord105 decodes to the inputs it was given.
+        data = bytes.fromhex(GOLDEN_RECORD_1_0_5)
+        self.assertEqual(data, Record56())
         sp = StatusPacket.StatusPacket(0, 5, Enums.DFMTYPE.PLETCHERV3)
         sp.ProcessStatusPacket(data, datetime.datetime(2026, 1, 1))
-        self.assertEqual(sp.analogValues[0], 500)
+        self.assertEqual(sp.processResult, Enums.PROCESSEDPACKETRESULT.OKAY)
+        self.assertEqual((sp.recordIndex, sp.errorFlags, sp.darkStatus, sp.optoFrequency, sp.optoPulseWidth, sp.optoState1),
+                         (7, 0, 1, 40, 8, 3))
+        self.assertEqual(list(sp.analogValues), [100 + w for w in range(12)])
+        self.assertAlmostEqual(sp.voltsIn, 3.3)
 
     def test_data_line_matches_header(self):
         columns = len((StatusPacket.DATA_COLUMNS + "," + StatusPacket.PARADIGM_COLUMNS + ","
@@ -243,7 +252,7 @@ class Records(unittest.TestCase):
 
     def test_reader_uses_the_firmware_record_size(self):
         getter = object.__new__(DataGetter.DataGetter)
-        getter.firmwareVersions = {5: b"4.0.0"}
+        getter.firmwareVersions = {5: b"4.0.2"}
         getter.startTime = datetime.datetime(2026, 1, 1)
         getter.currentReadIndex = 1
         getter.EnvMonV3_Temperature = getter.EnvMonV3_Humidity = getter.EnvMonV3_LUX = 0.0
@@ -251,29 +260,43 @@ class Records(unittest.TestCase):
         packets = getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record(index=1) + Record(index=2), None)
         self.assertEqual([(p.isV4, p.recordIndex, p.processResult) for p in packets],
                          [(True, 1, Enums.PROCESSEDPACKETRESULT.OKAY), (True, 2, Enums.PROCESSEDPACKETRESULT.OKAY)])
-        getter.firmwareVersions = {5: b"3.5.0"}
-        packets = getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record56(index=1) + Record56(index=2), None)
-        self.assertEqual([(p.isV4, p.recordIndex, p.processResult) for p in packets],
-                         [(False, 1, Enums.PROCESSEDPACKETRESULT.OKAY), (False, 2, Enums.PROCESSEDPACKETRESULT.OKAY)])
+        for version in (COMM.LEGACY_VERSION, COMM.MODE_1_0_5_VERSION):
+            getter.firmwareVersions = {5: version}
+            packets = getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record56(index=1) + Record56(index=2), None)
+            self.assertEqual([(p.isV4, p.recordIndex, p.processResult) for p in packets],
+                             [(False, 1, Enums.PROCESSEDPACKETRESULT.OKAY), (False, 2, Enums.PROCESSEDPACKETRESULT.OKAY)])
 
     def test_record_size_gives_away_a_misread_version(self):
-        # A 4.0.0 board whose version reply was lost is taken for 1.0.5. Its 127-byte records
+        # A 4.0.2 board whose version reply was lost is taken for 1.0.5. Its 127-byte records
         # make the reader ask again, and the read that showed it isn't lost.
-        getter = MakeGetter({5: COMM.LEGACY_VERSION}, FakeCOMM(versions=[b"4.0.0"]))
+        getter = MakeGetter({5: COMM.LEGACY_VERSION}, FakeCOMM(versions=[b"4.0.2"]))
         info = DataGetter.DFMInfo(5, Enums.DFMTYPE.PLETCHERV3)
         packets = getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record(index=1) + Record(index=2), None)
         self.assertEqual([(p.isV4, p.processResult) for p in packets], [(True, Enums.PROCESSEDPACKETRESULT.OKAY)] * 2)
-        self.assertEqual(getter.firmwareVersions[5], b"4.0.0")
+        self.assertEqual(getter.firmwareVersions[5], b"4.0.2")
         # If it still doesn't answer, the read fails and the next one tries again.
         getter = MakeGetter({5: COMM.LEGACY_VERSION}, FakeCOMM(versions=[COMM.LEGACY_VERSION]))
         packets = getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record(index=1), None)
         self.assertEqual(packets[0].processResult, Enums.PROCESSEDPACKETRESULT.WRONGNUMBYTES)
-        # 56-byte records from a board known as 4.0.0 (swapped since) are believed over the old
+        # 56-byte records from a board known as 4.0.2 (swapped since) are believed over the old
         # version, even when the new board doesn't answer.
-        getter = MakeGetter({5: b"4.0.0"}, FakeCOMM(versions=[COMM.LEGACY_VERSION]))
+        getter = MakeGetter({5: b"4.0.2"}, FakeCOMM(versions=[COMM.LEGACY_VERSION]))
         packets = getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record56(index=1), None)
         self.assertEqual(packets[0].processResult, Enums.PROCESSEDPACKETRESULT.OKAY)
         self.assertEqual(getter.firmwareVersions[5], COMM.LEGACY_VERSION)
+
+    def test_restarted_board_parsed_and_acked_before_the_switch(self):
+        # A 4.0.2 board that restarted is back in 1.0.5 mode. Its 56-byte records are parsed and
+        # ACKed without a mode request, which would empty its buffer; the DFM's own version read
+        # switches it afterwards.
+        comm = FakeCOMM(versions=[COMM.MODE_1_0_5_VERSION], statusReplies=[Record56(index=1) + Record56(index=2)])
+        getter = MakeGetter({5: b"4.0.2"}, comm)
+        getter.ReadValues([DataGetter.DFMInfo(5, Enums.DFMTYPE.PLETCHERV3)])
+        self.assertEqual([c[:2] for c in comm.calls], [("GetStatusPacket", 5), ("GetVersion", 5), ("SendAck", 5)])
+        packets = getter.data_q.get_nowait()
+        self.assertEqual([(p.isV4, p.recordIndex, p.processResult) for p in packets],
+                         [(False, 1, Enums.PROCESSEDPACKETRESULT.OKAY), (False, 2, Enums.PROCESSEDPACKETRESULT.OKAY)])
+        self.assertEqual(getter.firmwareVersions[5], COMM.MODE_1_0_5_VERSION)
 
 
 class FakeCOMM:
@@ -282,10 +305,15 @@ class FakeCOMM:
         self.calls = []
         self.versions = list(versions)
         self.statusReplies = list(statusReplies)
+        self.modeAcks = []
 
     def GetVersion(self, ID):
         self.calls.append(("GetVersion", ID))
         return self.versions.pop(0)
+
+    def SendModeRequest(self, ID):
+        self.calls.append(("SendModeRequest", ID))
+        return self.modeAcks.pop(0) if self.modeAcks else True
 
     def GetStatusPacket(self, ID, DFMType, latestOnly, recordSize):
         self.calls.append(("GetStatusPacket", ID, recordSize))
@@ -319,8 +347,8 @@ class Reader(unittest.TestCase):
         sent = []
         comm._SendRequest = lambda ID, command: sent.append(command)
         garbled = (Enums.COBSRESULT.INCOMPLETEPACKET, b"")
-        replies[:] = [garbled, (Enums.COBSRESULT.OKAY, b"4\x00.0"), (Enums.COBSRESULT.OKAY, b"4.0.0")]
-        self.assertEqual(comm.GetVersion(5), b"4.0.0")
+        replies[:] = [garbled, (Enums.COBSRESULT.OKAY, b"4\x00.0"), (Enums.COBSRESULT.OKAY, b"4.0.2")]
+        self.assertEqual(comm.GetVersion(5), b"4.0.2")
         self.assertEqual(len(sent), 3)
         # A 1.0.5 board never answers: asked once, as each request is an error on that board.
         sent.clear()
@@ -331,35 +359,82 @@ class Reader(unittest.TestCase):
         self.assertIsNone(comm.GetVersion(5))
 
     def test_known_version_kept_when_unanswered(self):
-        getter = MakeGetter({5: b"4.0.0"}, FakeCOMM(versions=[COMM.LEGACY_VERSION, None, b"4.0.1"]))
-        self.assertEqual(getter._ReadVersion(5), b"4.0.0")
+        getter = MakeGetter({5: b"4.0.2"}, FakeCOMM(versions=[COMM.LEGACY_VERSION, None, b"4.1.0"]))
+        self.assertEqual(getter._ReadVersion(5), b"4.0.2")
         self.assertIsNone(getter._ReadVersion(5))
-        self.assertEqual(getter.firmwareVersions[5], b"4.0.0")
-        self.assertEqual(getter._ReadVersion(5), b"4.0.1")
+        self.assertEqual(getter.firmwareVersions[5], b"4.0.2")
+        self.assertEqual(getter._ReadVersion(5), b"4.1.0")
         # Not known yet: no answer means 1.0.5.
         getter = MakeGetter({}, FakeCOMM(versions=[COMM.LEGACY_VERSION]))
         self.assertEqual(getter._ReadVersion(7), COMM.LEGACY_VERSION)
 
+    def test_mode_request_on_1_9_0(self):
+        # A board in 1.0.5 mode is switched, and the version it then gives is kept.
+        comm = FakeCOMM(versions=[COMM.MODE_1_0_5_VERSION, b"4.0.2"])
+        getter = MakeGetter({}, comm)
+        self.assertEqual(getter._ReadVersion(5), b"4.0.2")
+        self.assertEqual(comm.calls, [("GetVersion", 5), ("SendModeRequest", 5), ("GetVersion", 5)])
+        self.assertEqual(getter.firmwareVersions[5], b"4.0.2")
+        # Not acknowledged: 1.9.0 is kept, and the next read tries again.
+        comm = FakeCOMM(versions=[COMM.MODE_1_0_5_VERSION, COMM.MODE_1_0_5_VERSION, b"4.0.2"])
+        comm.modeAcks = [False, True]
+        getter = MakeGetter({}, comm)
+        self.assertEqual(getter._ReadVersion(5), COMM.MODE_1_0_5_VERSION)
+        self.assertEqual(getter.firmwareVersions[5], COMM.MODE_1_0_5_VERSION)
+        self.assertEqual(getter._ReadVersion(5), b"4.0.2")
+        # The second read lost: 1.9.0 is kept, so the record size stays right until it is read again.
+        comm = FakeCOMM(versions=[COMM.MODE_1_0_5_VERSION, None])
+        getter = MakeGetter({}, comm)
+        self.assertEqual(getter._ReadVersion(5), COMM.MODE_1_0_5_VERSION)
+        # With switch=False nothing is sent.
+        comm = FakeCOMM(versions=[COMM.MODE_1_0_5_VERSION])
+        getter = MakeGetter({}, comm)
+        self.assertEqual(getter._ReadVersion(5, switch=False), COMM.MODE_1_0_5_VERSION)
+        self.assertEqual(comm.calls, [("GetVersion", 5)])
+
+    def test_mode_request_frame(self):
+        comm = object.__new__(COMM.UARTCOMM)
+        sent = []
+        comm._Send = lambda frame: sent.append(bytes(frame))
+        comm._ReadFrame = lambda maxBytes, timeout: (Enums.COBSRESULT.OKAY, bytes([5]))
+        self.assertTrue(comm.SendModeRequest(5))
+        self.assertEqual(sent, [bytes([5, 0xF6, 5])])
+        comm._ReadFrame = lambda maxBytes, timeout: (Enums.COBSRESULT.OKAY, bytes([0xFE]))
+        self.assertFalse(comm.SendModeRequest(5))
+
+    def test_unsupported_board_not_read(self):
+        comm = FakeCOMM(statusReplies=[Record(dfmID=6, index=1)])
+        getter = MakeGetter({5: b"4.0.1", 6: b"4.0.2"}, comm)
+        getter.ReadValues([DataGetter.DFMInfo(5, Enums.DFMTYPE.PLETCHERV3), DataGetter.DFMInfo(6, Enums.DFMTYPE.PLETCHERV3)])
+        self.assertEqual([c[:2] for c in comm.calls], [("GetStatusPacket", 6), ("SendAck", 6)])
+
     def test_acks(self):
-        # Every packet good: a plain ACK, as firmware 3.5.0+ flags a partial ACK as No Ack even
+        # Every packet good: a plain ACK, as the firmware flags a partial ACK as No Ack even
         # when it names every packet. Some bad: a partial ACK for the good ones.
         info = DataGetter.DFMInfo(5, Enums.DFMTYPE.PLETCHERV3)
-        getter = MakeGetter({5: b"4.0.0"}, FakeCOMM())
+        getter = MakeGetter({5: b"4.0.2"}, FakeCOMM())
         getter._Acknowledge(info, getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record(index=1) + Record(index=2), None))
         self.assertEqual(getter.theCOMM.calls, [("SendAck", 5)])
         bad = bytearray(Record(index=2))
         bad[10] ^= 0xFF
-        getter = MakeGetter({5: b"4.0.0"}, FakeCOMM())
+        getter = MakeGetter({5: b"4.0.2"}, FakeCOMM())
         getter._Acknowledge(info, getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record(index=1) + bytes(bad), None))
         self.assertEqual(getter.theCOMM.calls, [("SendPartialAck", 5, 1)])
+        # 1.0.5 records (firmware 1.0.5, or 1.0.5 mode) never get a partial ACK.
+        for version in (COMM.LEGACY_VERSION, COMM.MODE_1_0_5_VERSION):
+            bad = bytearray(Record56(index=2))
+            bad[10] ^= 0xFF
+            getter = MakeGetter({5: version}, FakeCOMM())
+            getter._Acknowledge(info, getter.ProcessPacket(info, Enums.COBSRESULT.OKAY, Record56(index=1) + bytes(bad), None))
+            self.assertEqual(getter.theCOMM.calls, [])
         # A failed read isn't acknowledged at all.
-        getter = MakeGetter({5: b"4.0.0"}, FakeCOMM())
+        getter = MakeGetter({5: b"4.0.2"}, FakeCOMM())
         getter._Acknowledge(info, getter.ProcessPacket(info, Enums.COBSRESULT.NOANSWER, b"", None))
         self.assertEqual(getter.theCOMM.calls, [])
 
     def test_commands_go_out_between_reads(self):
         comm = FakeCOMM(statusReplies=[Record(dfmID=5, index=1), Record(dfmID=6, index=1)])
-        getter = MakeGetter({5: b"4.0.0", 6: b"4.0.0"}, comm)
+        getter = MakeGetter({5: b"4.0.2", 6: b"4.0.2"}, comm)
         getter.bufferResetTimes = {5: time.monotonic() - 10}
         getter.command_q.put(DataGetter.MP_Command(Enums.COMMANDTYPE.LINKAGE, [6, list(range(12))], 1))
         getter.ReadValues([DataGetter.DFMInfo(5, Enums.DFMTYPE.PLETCHERV3), DataGetter.DFMInfo(6, Enums.DFMTYPE.PLETCHERV3)])

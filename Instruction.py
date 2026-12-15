@@ -25,7 +25,7 @@ class DFMInstruction:
         self.duration = dur
         self.elapsedStart = startt
 
-    #region Old settings, for DFM firmware before 4.0.0 and V2 DFMs
+    #region Old settings, for DFM firmware 1.0.5 and V2 DFMs
     @property
     def frequency(self):
         return self.paradigm.frequency

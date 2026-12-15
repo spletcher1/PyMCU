@@ -1,5 +1,5 @@
-# OptoTest 7: Progressive ratio counting time in contact, the default for ratio Paradigms
-# from PyMCU 4.0.1. Each Activation needs more milliseconds of contact than the last. Once the
+# OptoTest 7: Progressive ratio counting time in contact, the default for ratio
+# Paradigms. Each Activation needs more milliseconds of contact than the last. Once the
 # Requirement is met, the LED lights for exactly ActivationMs.
 #
 # What to expect: hold a Well. After 1 s of contact its LED lights for 1 s (FirstRequirement
@@ -13,8 +13,8 @@
 # Rate) is the Richardson and Roberts series instead. Counter: Contact is the default and is
 # written out here only to show it; OptoTest 5 counts feeding bouts with Counter: Events.
 #
-# Needs DFM firmware 4.0.1. PyMCU refuses it for older boards, 4.0.0 included, which would
-# count bouts instead. ID: All makes every connected DFM run it.
+# Needs DFM firmware 4.0.2 or later. PyMCU refuses it for 1.0.5 boards. ID: All makes every
+# connected DFM run it.
 
 [General]
 ExpDurationMin: 10

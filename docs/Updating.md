@@ -1,8 +1,8 @@
 # Updating the MCU
 
-Last updated: 2026-11-15 (PyMCU 4.0.1)
+Last updated: 2026-12-14 (PyMCU 4.0.2)
 
-Updates come as one file named like `PyMCU_4.0.1.mcu`. Installing it takes about a minute. If anything goes wrong, the MCU keeps the version it had and your data is never touched.
+Updates come as one file named like `PyMCU_4.0.2.mcu`. Installing it takes about a minute. If anything goes wrong, the MCU keeps the version it had and your data is never touched.
 
 ## You need
 
@@ -23,13 +23,13 @@ Updates come as one file named like `PyMCU_4.0.1.mcu`. Installing it takes about
 4. **Check the version and confirm.** The prompt names the file and shows the new version next to the installed one, for example:
 
     ```
-    Install PyMCU 4.0.1 from PyMCU_4.0.1.mcu?
-    Installed now: 4.0.0. The MCU restarts when the update is done.
+    Install PyMCU 4.0.2 from PyMCU_4.0.2.mcu?
+    Installed now: 4.0.1. The MCU restarts when the update is done.
     ```
 
     Tap **Yes** to install, or **No** to leave everything as it is.
-5. **Wait.** The status bar shows "Updating to 4.0.1... do not remove USB or power." Leave the stick in and the power on.
-6. **The MCU restarts by itself.** The status bar shows "Update to 4.0.1 installed. Restarting... remove USB."
+5. **Wait.** The status bar shows "Updating to 4.0.2... do not remove USB or power." Leave the stick in and the power on.
+6. **The MCU restarts by itself.** The status bar shows "Update to 4.0.2 installed. Restarting... remove USB."
 7. **Check.** After the restart, remove the stick and tap **About**. It should show the new version.
 
 ## Messages
@@ -52,6 +52,13 @@ In every "Update failed" or "Update not started" case, nothing on the MCU change
 - **Going back** to an older version works the same way, with the older `.mcu` file.
 - **Which programs your DFMs can run** depends on their firmware. From 3.5.1 the MCU checks each program against the connected boards and names anything a board would misread; see [FirmwareCompatibility.md](FirmwareCompatibility.md).
 - **Using the MCU** from finding the DFMs to analysing the data is described in [UserGuide.md](UserGuide.md).
+- **New in 4.0.2:**
+    - **DFM firmware 4.0.2 works with every MCU.** A 4.0.2 board starts each time it is switched on working exactly as a 1.0.5 board, so an MCU with an older PyMCU drives it as one, and DFMs can be reflashed before the MCU is updated. PyMCU 4.0.2 switches it to Paradigm mode when it finds it, and it then runs every Paradigm. See [FirmwareCompatibility.md](FirmwareCompatibility.md).
+    - **Switch a DFM off and on when you move it** from an MCU with PyMCU 4.0.2 to one with an older PyMCU. It stays in Paradigm mode until it is switched off, and an older MCU can't read it in that mode.
+    - **PyMCU 4.0.2 drives DFM firmware 1.0.5 and 4.0.2 only.** Test boards on firmware 2.0.0 to 4.0.1 must be reflashed with 4.0.2: until then the MCU names them in an Error message and in the Compatibility Check, and doesn't read them.
+    - **The Compatibility Check names 4.0.2** as the firmware a 1.0.5 board needs for non-feeding, the ratio Paradigms, Acclimation and times above 65535 ms.
+    - **A 4.0.2 board that restarts during a recording** is switched back to Paradigm mode and sent its Interval and Linkage again; a Notice says it "sent 1.0.5 records".
+    - The data files are unchanged.
 - **New in 4.0.1:**
     - **Ratio Paradigms count time in contact.** ProgressiveRatio and FixedRatio count milliseconds of contact, as progressive ratio did before firmware 4.0.0, unless they say `Counter: Events`; their `FirstRequirement`, `Step`, `Cap` and `Ratio` are then milliseconds. **Add `Counter: Events` to every ratio Paradigm in a Program written for 4.0.0** to keep counting feeding bouts: without it a setting such as `Step: 5` stops the Program loading, and one such as `Step: 10` is read as 10 ms. See [ProgramFormat.md](ProgramFormat.md), Counting contact.
     - **DFM firmware 4.0.1** is needed to count contact. A 4.0.0 board runs ratio Paradigms only with `Counter: Events`, and the MCU says so before the Program starts.

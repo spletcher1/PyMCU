@@ -1,11 +1,11 @@
 # FLIC User Guide
 
-PyMCU 4.0.1, DFM firmware 4.0.1 and the current pyflic. Last updated: 2026-11-15.
+PyMCU 4.0.2, DFM firmware 4.0.2 and the current pyflic. Last updated: 2026-12-14.
 
 This guide takes you through a FLIC experiment from start to finish: setting up the DFMs, running a Program on the MCU, watching it run, collecting the data and analysing it in pyflic. For each step it says what to do and also what the MCU and the DFMs do in response, so you know what to expect and why.
 
 - **OptoLid.** Many experiments record feeding only, with no OptoLid. The parts of this guide that apply only with an OptoLid (the light above each Well) are marked **(OptoLid)**. Without an OptoLid, skip them.
-- **DFM firmware.** DFMs run either the original firmware, 1.0.5, or firmware 4.0.1 or later. Where the two differ, the guide says so. A few lab boards run firmware 2.0.0 to 4.0.0, and footnotes cover them.
+- **DFM firmware.** DFMs run either the original firmware, 1.0.5, or firmware 4.0.2 or later. Where the two differ, the guide says so.
 
 It is written for the people who run experiments. The details are in other documents, linked where they matter:
 
@@ -127,9 +127,11 @@ These words have exact meanings, shared by Program files, the MCU, the DFM firmw
 - The dials are read only when the board powers up. After changing them, switch the DFM off and on again.
 - If a board isn't found, or is found under the wrong number, run the 7-1 dial test in `ID_DIALS.md` (DFMV3_V2 repository): set the dials to 7 and 1, restart the board, and the ID the MCU finds tells you whether one of the dials is a type that needs a different firmware build.
 
-**Firmware.** Boards with the original firmware, 1.0.5, record feeding just as well as firmware 4.0.1 and later. The difference is the light (OptoLid): firmware 4.0.1 and later runs every Paradigm type, while 1.0.5 runs open loop, closed loop and fixed interval, but not non-feeding, the ratio types or Acclimation.[^fw] The MCU refuses, before a Program starts, anything a board can't run. A DFM's firmware is shown on its page on the MCU (section 6), and [FirmwareCompatibility.md](FirmwareCompatibility.md) has the full table. Boards of different firmware can share a bus.
+**Firmware.** Boards with the original firmware, 1.0.5, record feeding just as well as firmware 4.0.2 and later. The difference is the light (OptoLid): firmware 4.0.2 and later runs every Paradigm type, while 1.0.5 runs open loop, closed loop and fixed interval, but not non-feeding, the ratio types or Acclimation. The MCU refuses, before a Program starts, anything a board can't run. A DFM's firmware is shown on its page on the MCU (section 6), and [FirmwareCompatibility.md](FirmwareCompatibility.md) has the full table. Boards of different firmware can share a bus.[^fw]
 
-[^fw]: Firmware 2.0.0 to 3.5.2 also runs non-feeding. Firmware 4.0.0 runs every Paradigm type, but the ratio types only with `Counter: Events`.
+[^fw]: Earlier test firmware (2.0.0 to 4.0.1) is refused: the MCU says so on the Messages page and doesn't read the board. Reflash it with 4.0.2.
+
+**Firmware 4.0.2 on an older MCU.** A board with firmware 4.0.2 starts every power-up working exactly as a 1.0.5 board (1.0.5 mode), and the MCU switches it to running Paradigms (Paradigm mode) when it finds it. So a 4.0.2 board also works on an MCU that still runs an older PyMCU, which drives it as a 1.0.5 board, and DFMs can be reflashed before the MCU is updated. It stays in Paradigm mode until it is switched off, so **switch a DFM off and on when you move it from an MCU with PyMCU 4.0.2 to an older one.**
 
 Installing firmware is a job for lab staff: it is built and flashed with MPLAB X and an MPLAB ICD 5 programmer, as the DFMV3_V2 `README.md` describes (Building). Power the board off and on after flashing.
 
@@ -193,7 +195,7 @@ While a Program is running, everything that could disturb it is locked: Clear Ms
 
 1. The MCU clears the messages and asks every ID from 1 to 99 in turn whether a board is there. This takes several seconds.
 2. Each board that answers gets a button on the left of the Live Data page, `DFM 1`, `DFM 2` and so on, or `EnvMon` for the Environmental Monitor, and a message such as "DFM 1 found".
-3. The MCU asks each DFM for its firmware version. This decides how the MCU talks to that board and what its error boxes mean. Boards with firmware 1.0.5 can't answer, so they are shown as `1.0.5`.
+3. The MCU asks each DFM for its firmware version. This decides how the MCU talks to that board and what its error boxes mean. Boards with firmware 1.0.5 can't answer, so they are shown as `1.0.5`. A board with firmware 4.0.2 is switched to Paradigm mode here (section 3.1), and is shown as `4.0.2`.
 4. A simple 3-hour recording with every LED off is loaded, starting at the next minute, so a recording can be started straight away.
 5. The Live Data page opens on the first board. From now until a recording starts, the MCU reads only the board on screen, a few times a second, so its display stays live.
 
@@ -238,7 +240,7 @@ The plot has one column per chamber, Row 1 to Row 6. The blue dot is the chamber
 | Interval | Which Interval of the Program is running, and its Cycle, for example `2 (Cycle 1)`. `-` outside a Program. |
 | Status | Read, Rec, Error, Miss, or None |
 | Past Status | `Error` if the board has been in Error or Miss since it was found or the recording started, otherwise `Clear` |
-| Firmware | The DFM's firmware version |
+| Firmware | The DFM's firmware version: `1.0.5` or `4.0.2`. `1.9.0` is a 4.0.2 board that hasn't switched to Paradigm mode yet. |
 
 **DFM Indicators** are the DFM's error flags. A box is ticked once its flag has been raised since the DFM was found or the recording started, so a tick tells you something happened even if it has stopped. Each box's tooltip explains it.
 
@@ -252,15 +254,11 @@ The plot has one column per chamber, Row 1 to Row 6. The blue dot is the chamber
 | AI Int | Signal readings arrived before the last ones were used (also lights the blue LED) | Report it |
 | O Int | The DFM's 1 ms clock ticked before it had finished the last millisecond | Report it |
 
-Firmware 1.0.5 has no Overflow flag, so its page shows seven boxes.[^boxes]
-
-[^boxes]: Firmware 2.0.0 and 2.0.1 also show seven boxes. Firmware 3.5.0 and later show all eight.
+Firmware 1.0.5 has no Overflow flag, so its page shows seven boxes. Firmware 4.0.2 shows all eight.
 
 ### Well details (OptoLid)
 
-Tick **Well details** to replace the plot with a table of the twelve Wells, from the DFM's latest record. Firmware 1.0.5 doesn't report them.[^welldetails]
-
-[^welldetails]: Nor does firmware 2.0.0 to 3.5.2. Firmware 4.0.0 does.
+Tick **Well details** to replace the plot with a table of the twelve Wells, from the DFM's latest record. Firmware 1.0.5 doesn't report them.
 
 | Column | Shows |
 |---|---|
@@ -323,18 +321,16 @@ Interval: Closed, Dark, 20,Off,20,Off,20,Off,20,Off,20,Off,20,Off, 360
 
 The six Paradigm types:
 
-| Type | What the light does | Firmware[^types] |
+| Type | What the light does | Firmware |
 |---|---|---|
 | OpenLoop | On for the whole Interval, whatever the fly does | Any |
 | ClosedLoop | On during contact and for `HoldMs` after it, optionally cut off after `MaxOnMs` | Any |
 | FixedInterval | Contact gives exactly `ActivationMs` of light, then none until `LockoutMs` after it started | Any |
-| NonFeeding | Off during contact; on again `OnDelayMs` after contact ends | 4.0.1 and later |
-| ProgressiveRatio | Each Activation needs more time in contact than the last (with `Counter: Events`, more feeding bouts) | 4.0.1 and later |
-| FixedRatio | Every `Ratio` ms of contact (with `Counter: Events`, every `Ratio`-th feeding bout) gives `ActivationMs` of light | 4.0.1 and later |
+| NonFeeding | Off during contact; on again `OnDelayMs` after contact ends | 4.0.2 and later |
+| ProgressiveRatio | Each Activation needs more time in contact than the last (with `Counter: Events`, more feeding bouts) | 4.0.2 and later |
+| FixedRatio | Every `Ratio` ms of contact (with `Counter: Events`, every `Ratio`-th feeding bout) gives `ActivationMs` of light | 4.0.2 and later |
 
-[^types]: Firmware 2.0.0 to 3.5.2 also runs NonFeeding. Firmware 4.0.0 runs every type, but the ratio types only with `Counter: Events`.
-
-FixedInterval and the two ratio types can start with `Acclimation: N` (firmware 4.0.1 and later): each Well's first N Activations are closed loop, so the fly learns that feeding brings light.
+FixedInterval and the two ratio types can start with `Acclimation: N` (firmware 4.0.2 and later): each Well's first N Activations are closed loop, so the fly learns that feeding brings light.
 
 A DFM can step through several Intervals, each with its own Paradigm and Thresholds, and a Program can run them once (`Linear`), over and over (`Repeating`), on a 24-hour clock (`Circadian`) or run only the first (`Constant`). A Well keeps its progress (for example its progressive-ratio Requirement) when the next Interval names the same Paradigm, and starts fresh when it names a different one.
 
@@ -381,7 +377,7 @@ These are in the `FLICPrograms` folder of the PyMCU repository. All but parts of
 
 - **If anything is wrong,** nothing is loaded, and a message names the file, the line and the problem, for example `Line 14: ClosedLoop Paradigms don't use Step`. A misspelled setting is an error, never ignored. Fix the file and load it again.
 - **If the file is good,** the Program page opens and shows the Program as the MCU understood it: start and end time, duration, Linkage, every Paradigm with all its settings (including defaults you didn't write), and each DFM's Intervals with the time each is due to start. Read it: this is exactly what will run, and it is saved with the data as `Program.txt`.
-- **Then the MCU checks the Program against each DFM it found.** If a board's firmware can't run something in the Program, a Compatibility Check box lists the board, its firmware and the reason, for example `DFM 7 (firmware 1.0.5) can't run: the NonFeeding Paradigm type needs firmware 2.0.0`. The Program won't start until the board is updated, removed, or the Program changed.
+- **Then the MCU checks the Program against each DFM it found.** If a board's firmware can't run something in the Program, a Compatibility Check box lists the board, its firmware and the reason, for example `DFM 7 (firmware 1.0.5) can't run: the NonFeeding Paradigm type needs DFM firmware 4.0.2`. The Program won't start until the board is updated, removed, or the Program changed.
 
 A DFM that is connected but has no section in the Program (and no `ID: All` section) records with every LED off.
 
@@ -414,7 +410,7 @@ The first line of the Program description always shows the start time that will 
 4. **The baseline is measured** (with `Baseline: Yes` or `Adaptive`): each Well's first 10 records, 2 seconds of signal, are averaged. Each DFM's Thresholds are then set that far above its own Wells' resting levels, so a Threshold of 20 means "20 above where this Well rests". Make sure no fly is on the food at this moment. The baseline matters only for the light (OptoLid): pyflic measures feeding from its own baseline. Until a DFM has its first instruction, its LEDs stay off, so every recording starts with about 5 seconds of dark, even under open loop. These records are marked Interval 0 in the data file.
    - With `Baseline: Adaptive` the MCU then follows each Well's resting level for the rest of the recording, slowly enough that a fly feeding for an hour doesn't move it. When a Well's baseline has moved 10 counts, the MCU sends the DFM its Interval again with new Thresholds, keeping every Well's Paradigm state. Messages.csv lists each update. How it works, and its two settings, are in [ProgramFormat.md](ProgramFormat.md#adaptive-baseline).
 5. **Each DFM is sent its first Interval:** the Paradigm, its settings, the Thresholds and Dark or Lit. From then on the DFM runs the light rule by itself, every millisecond. When an Interval ends, the MCU sends the next one. Each instruction is acknowledged by the DFM; if it isn't, the MCU tries again, and says so on the Messages page if it keeps failing.
-6. **Records are collected.** Every 4 seconds the MCU asks each board for the records it has made since the last time, up to 27 records (5.4 seconds) per reply, and acknowledges the ones that arrived intact. The DFM deletes records only once they are acknowledged, and sends any others again. A board that has more waiting is asked again at once.
+6. **Records are collected.** Every 4 seconds the MCU asks each board for the records it has made since the last time, up to 27 records (5.4 seconds) per reply from a 4.0.2 board and 60 (12 seconds) from a 1.0.5 board, and acknowledges the ones that arrived intact. The DFM deletes records only once they are acknowledged, and sends any others again. A board that has more waiting is asked again at once.
 7. **Records are written.** Every 10 seconds each board's records are added to its data file, and `Messages.csv` is updated. After 12 hours a new data file is started (`DFM1_1.csv`, then `DFM1_2.csv` …).
 
 ### Stopping
@@ -454,7 +450,7 @@ A message that repeats within 10 minutes is shown once, ending "(repeated N more
 | The MCU is busy, or a reply is damaged | Nothing lost. The DFM keeps its records until they are acknowledged and sends them again. No Ack may be ticked. |
 | The bus is disconnected for less than about 2.6 minutes | Nothing lost. The light keeps following the flies; when the bus is back, the DFM sends what it stored. |
 | The bus is disconnected for longer | The oldest records are overwritten. Overflow is ticked, the data file has a gap in its `Index` column, and Messages reports the missing records. An Interval change due during the outage happens when the bus is back. |
-| A DFM loses power and restarts | Its records restart; the MCU keeps the times and `Index` continuous, reports the restart and the missing range, and sends the DFM its Interval and Linkage again. The DFM's Paradigm state starts again, but its Activation totals in the file carry on. |
+| A DFM loses power and restarts | Its records restart; the MCU keeps the times and `Index` continuous, reports the restart and the missing range, and sends the DFM its Interval and Linkage again. A 4.0.2 board restarts in 1.0.5 mode; a Notice says it "sent 1.0.5 records", and the MCU switches it back to Paradigm mode. The DFM's Paradigm state starts again, but its Activation totals in the file carry on. |
 | The MCU loses power | The recording stops, and at most the last 10 seconds of acknowledged records are lost. The DFMs keep running their last Interval's light rule, unrecorded. Power the MCU on, **Find DFM** and start a new recording; it goes in a new folder. |
 
 ## 11. Step 7: Get the data off the MCU
@@ -491,11 +487,9 @@ Each recording is one folder, named after the MCU and the start time, for exampl
 Each DFM row has 91 columns:
 
 - **27 original columns,** the same as in PyMCU 3.x: the date and time, a sample number, the twelve Well signals `W1` to `W12`, temperature, humidity, light, supply voltage, the Dark setting and light frequency and pulse width in force, which LEDs were on at that instant, the error flags, and `Index`, the DFM's record counter, which shows any lost records as a gap.
-- **63 Paradigm columns,** filled by boards with firmware 4.0.1 and later: `Interval`, `Cycle` and `Paradigm`, then for each Well its `Phase`, `Activations`, `Requirement`, `Progress` and `OnMs` (how many of the 200 ms its LED was lit).
+- **63 Paradigm columns,** filled by boards with firmware 4.0.2 and later: `Interval`, `Cycle` and `Paradigm`, then for each Well its `Phase`, `Activations`, `Requirement`, `Progress` and `OnMs` (how many of the 200 ms its LED was lit).
 
-A value that doesn't apply is written `NA`: Requirement and Progress outside the ratio Paradigms, and all 63 Paradigm columns for boards with firmware 1.0.5.[^na] The baseline records at the start have Interval 0. The last column, `BaselineSet`, names the set of baselines each record's Thresholds were measured from; `Baselines.csv` lists the sets. Every column is described in [DataFileColumns.md](DataFileColumns.md).
-
-[^na]: Firmware 2.0.0 to 3.5.2 also leaves them `NA`. Firmware 4.0.0 fills them.
+A value that doesn't apply is written `NA`: Requirement and Progress outside the ratio Paradigms, and all 63 Paradigm columns for boards with firmware 1.0.5. The baseline records at the start have Interval 0. The last column, `BaselineSet`, names the set of baselines each record's Thresholds were measured from; `Baselines.csv` lists the sets. Every column is described in [DataFileColumns.md](DataFileColumns.md).
 
 ## 12. Step 8: Analyse the data in pyflic
 
@@ -529,7 +523,7 @@ Press **About** for:
 
 ### Updating the DFMs
 
-DFM firmware is updated by lab staff with MPLAB X and an MPLAB ICD 5 programmer (DFMV3_V2 `README.md`, Building). Check the new version on each DFM's page after **Find DFM**.
+DFM firmware is updated by lab staff with MPLAB X and an MPLAB ICD 5 programmer (DFMV3_V2 `README.md`, Building). Check the new version on each DFM's page after **Find DFM**. A board with 4.0.2 also works on MCUs that still run an older PyMCU (section 3.1); switch it off and on when you move it to one from an MCU with PyMCU 4.0.2.
 
 ## 14. Troubleshooting
 
@@ -540,6 +534,8 @@ DFM firmware is updated by lab staff with MPLAB X and an MPLAB ICD 5 programmer 
 | A DFM's button is blue (Miss) | The board stopped answering | Check its power and cable. Its records are kept for about 2.6 minutes. |
 | "Program not loaded" | A mistake in the file | Fix the line named in the message ([ProgramFormat.md](ProgramFormat.md)) |
 | The Compatibility Check lists a DFM | Its firmware can't run part of the Program | Update the board, unplug it, or change the Program ([FirmwareCompatibility.md](FirmwareCompatibility.md)) |
+| The Compatibility Check says a DFM "hasn't switched to Paradigm mode yet" | A 4.0.2 board that was just powered on, or didn't acknowledge the switch | Try again in a few seconds; if it persists, switch the DFM off and on |
+| A 4.0.2 DFM doesn't work on an MCU with an older PyMCU | It was moved from an MCU with PyMCU 4.0.2 and is still in Paradigm mode | Switch the DFM off and on |
 | (OptoLid) LEDs don't come on | The first few seconds are always dark (baseline); the Threshold is too high; the Wells are `Off`; the OptoLid is unplugged | Wait 5 to 10 seconds, check the Program description, test with **Outputs** |
 | (OptoLid) LEDs are on all the time | `On` Wells, OpenLoop or NonFeeding, a Threshold too low, or `Baseline: No` with high resting signals | Check the Program description and the plot |
 | "Well 2A: baseline moved +50 from its start … and is held there" (or −50) | With `Baseline: Adaptive`, a Well's resting signal moved further than `BaselineCapCounts`: a wet or blocked Well, a step in the sensor, or a fly on the food when the recording started | Check the Well; its Thresholds stay at the cap |
@@ -555,7 +551,7 @@ For support, the MCU keeps a log at `~/PyMCU/mcu.log`, which lab staff can read 
 
 ## 15. Appendix: a demonstration session
 
-This order shows every feature in about half an hour, using one or more DFMs with firmware 4.0.1 or later and an OptoLid, a USB stick with `FLICPrograms` (holding the `OptoTest` Programs) and an empty `FLICData` folder, and a computer with pyflic.
+This order shows every feature in about half an hour, using one or more DFMs with firmware 4.0.2 or later and an OptoLid, a USB stick with `FLICPrograms` (holding the `OptoTest` Programs) and an empty `FLICData` folder, and a computer with pyflic.
 
 Without an OptoLid, skip steps 4 and 7, and in step 5 press **Programs**, then **30 min**, instead of loading `OptoTest2`. The Status panel then shows Paradigm `Idle`.
 

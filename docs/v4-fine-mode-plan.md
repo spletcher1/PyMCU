@@ -1,6 +1,6 @@
 # Fine mode: per-scan and per-ms data from one DFM over the bus
 
-Firmware 4.1.0 and the matching PyMCU. Decided in the October 2026 design review; implementation not started in either repo (checked 2026-10-18). Terms are in [../CONTEXT.md](../CONTEXT.md). Why this design and not an SD card, a daughter board or extra record fields: [adr/0003](adr/0003-fine-data-over-the-bus.md). It builds on firmware 4.0.0, whose instruction and Status record layouts are in the DFMV3_V2 `README.md` and whose Paradigm rules are in [ProgramFormat.md](ProgramFormat.md), and starts only after 4.0.0 has passed its bench checks.
+Firmware 4.1.0 and the matching PyMCU. Decided in the October 2026 design review; implementation not started in either repo (checked 2026-10-18). Terms are in [../CONTEXT.md](../CONTEXT.md). Why this design and not an SD card, a daughter board or extra record fields: [adr/0003](adr/0003-fine-data-over-the-bus.md). It builds on firmware 4.0.2 ([v4-0-2-plan.md](v4-0-2-plan.md)), whose instruction and Status record layouts are in the DFMV3_V2 `README.md` and whose Paradigm rules are in [ProgramFormat.md](ProgramFormat.md), and starts only after 4.0.2 has passed its bench checks. Fine mode exists only in Paradigm mode.
 
 This document is the whole specification. An implementer needs nothing else beyond the two repos.
 
@@ -44,7 +44,7 @@ What the two sides promise each other. The reference sections say how.
 6. **Blocks are checked by CRC-16,** records by their existing checksum.
 7. **PyMCU polls the fine DFM every 200 ms,** and again at once while the block says more are queued.
 8. **The fine file holds blocks verbatim.** The data file is unchanged in form, including for the fine DFM.
-9. **Firmware before 4.1.0 ignores the mode request** (unknown command, error bit 0x04). PyMCU never sends it to such firmware.
+9. **Firmware before 4.1.0 ignores the mode request** (unknown command, error bit 0x04), and so does any dual-mode firmware in 1.0.5 mode. PyMCU never sends it to such firmware, nor before the switch to Paradigm mode.
 
 ## Delivery stages
 
@@ -52,7 +52,7 @@ Each stage ends when its criterion holds. Bench ticks need real DFMs; everything
 
 **S1 – Firmware block encoder.** New hardware-free module `src/FineBlock.c` and `src/FineBlock.h` ([Firmware reference](#fineblockc)), plus `tests/test_fineblock.c` built by `tests/run_tests.py`. Done when: every test in [Tests, firmware](#firmware) passes, and the golden block hex is pinned in the C test.
 
-**S2 – Firmware integration.** The Tick-counted record boundary, the mode request, the dual-size ring, fine-mode replies, the `LEDControl.c` getters, version string `4.1.0`, README updates ([Firmware reference](#firmware-reference)). Done when: `run_tests.py` passes, the build fits with the stack reserve no smaller than 4.0.0's, and on a DFM with a test signal (a) a status request after the mode request and a reset returns a 2,304-byte block every 200 ms whose CRC and embedded record check, (b) a plain reset returns it to 127-byte records, (c) `TEST_PIN` shows the block store under 0.5 ms, and (d) error bit 0x80 never sets during an hour in fine mode.
+**S2 – Firmware integration.** The Tick-counted record boundary, the mode request, the dual-size ring, fine-mode replies, the `LEDControl.c` getters, version string `4.1.0`, README updates ([Firmware reference](#firmware-reference)). Done when: `run_tests.py` passes, the build fits with the stack reserve no smaller than 4.0.2's, and on a DFM with a test signal (a) a status request after the mode request and a reset returns a 2,304-byte block every 200 ms whose CRC and embedded record check, (b) a plain reset returns it to 127-byte records, (c) `TEST_PIN` shows the block store under 0.5 ms, and (d) error bit 0x80 never sets during an hour in fine mode.
 
 **S3 – PyMCU protocol.** `COMM`, `StatusPacket`, `DataGetter` changes ([PyMCU reference](#pymcu-reference)), with `tests/test_protocol.py` decoding the same golden block the firmware test pins. Done when: `python -m unittest discover -s tests` passes and the Python decoder's CRC check and field values agree with the C test's inputs.
 
@@ -100,11 +100,11 @@ A 4-byte request like the others, read raw: `[ID, 0xF5, mode]` where mode is `0x
 
 The pending mode becomes the *active* mode inside the buffer reset (`InitializeStatusPacketBuffer()`), and the pending mode is then set back to normal. So a reset with no preceding request always leaves the DFM in normal mode. The mode request is not an ACK, so `isStatusSetAwaitingAck` clears as for other requests.
 
-`PacketManager` gains `SetPendingMode(uint8_t mode)`, `GetActiveMode(void)`, `GetRecordSize(void)` (127 or 2304) and `GetMaxPacketsPerReply(void)` (27, the `MAXPACKETS` of `src/UART2.c`, or 1).
+`PacketManager` gains `SetPendingMode(uint8_t mode)` and `GetActiveMode(void)`. `GetRecordSize(void)` and `GetMaxPacketsPerReply(void)`, which 4.0.2 added for its two modes (56 or 127 bytes, 60 or 27 per reply), also return 2304 and 1 in fine mode.
 
 ### The ring in both modes
 
-`struct StatusPacket statusBuffer[RINGBUFFERSIZE]` becomes `unsigned char ringBytes[RING_BYTES]` with `RING_BYTES = 99072`, which is 43 × 2,304 and holds 780 × 127 = 99,060 with 12 bytes over. Slot `i` starts at `ringBytes + i * GetRecordSize()`.
+Firmware 4.0.2 already made the ring bytes, `unsigned char ringBytes[RING_BYTES]` with `RING_BYTES` = 99,060 ([v4-0-2-plan.md](v4-0-2-plan.md#the-ring)). Fine mode raises `RING_BYTES` to 99,072, which is 43 × 2,304 and holds 780 × 127 = 99,060 with 12 bytes over. Slot `i` starts at `ringBytes + i * GetRecordSize()`.
 
 | Mode | Record size | Ring capacity | Records per reply | Outage held |
 |---|---|---|---|---|
@@ -191,7 +191,7 @@ Timing budget: the whole store (record fill, finish with CRC, copy) must stay un
 
 ### README
 
-Add to `README.md` in DFMV3_V2: a "Changes in 4.1.0" section (the Tick-counted boundary, the 0xF5 request, fine mode, the ring sizes), the 0xF5 row in the command table, a "Fine block" subsection that links here for the layout, and the timer table change. Keep the 4.0.0 "Status record" table as it is.
+Add to `README.md` in DFMV3_V2: a "Changes in 4.1.0" section (the Tick-counted boundary, the 0xF5 request, fine mode, the ring sizes), the 0xF5 row in the command table, a "Fine block" subsection that links here for the layout, and the timer table change. Keep the 127-byte "Status record" table as it is.
 
 ## Block layout
 
@@ -337,7 +337,7 @@ Add to `tests/test_protocol.py`:
 
 Add to `tests/test_program.py`: `FineData: Yes` loads and sets `fineData`; two fine DFMs raise the error naming both; `FineData` in `[ENVMON]` is an unknown-key error.
 
-Add to `tests/test_dfm.py`: at recording start the mode is sent before the reset and the reset is withheld while the mode is NACKed; after the retry limit the reset goes and the ERROR is recorded; fine blocks are written to the fine file and removed only after a successful write; the stop sends a reset to the fine DFM; the compatibility check refuses firmware 4.0.0 and insufficient free space (with the free-space helper patched).
+Add to `tests/test_dfm.py`: at recording start the mode is sent before the reset and the reset is withheld while the mode is NACKed; after the retry limit the reset goes and the ERROR is recorded; fine blocks are written to the fine file and removed only after a successful write; the stop sends a reset to the fine DFM; the compatibility check refuses firmware 4.0.2 and insufficient free space (with the free-space helper patched).
 
 Add `tests/test_fine_to_csv.py`: the golden block, written as a one-block file, converts to the three CSVs with the expected rows; a file with a corrupt block exits non-zero and reports one CRC failure; two blocks with indices 7 and 9 report one gap.
 

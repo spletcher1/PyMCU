@@ -26,7 +26,7 @@ from TimeInputDialog import DateDialog
 
 APP_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 # Shown in the About box; keep in step with the version in pyproject.toml.
-APP_VERSION = "4.0.1"
+APP_VERSION = "4.0.2"
 
 # The window is laid out for the original 800x480 touch display and fixed at that size in
 # Mainwindow.ui. On the MCU, a bigger screen (the 1280x720 Touch Display 2, or a monitor) scales
@@ -763,8 +763,8 @@ class MyMainWindow(QtWidgets.QMainWindow):
 
     def LayOutErrorBoxes(self, boxes, display):
         # Fill the grid slots in order (down the first column, then the second) with the boxes
-        # in use, so a hidden one (e.g. bit 1 on firmware before 3.5.0) leaves no gap under
-        # No Ack; any empty slot ends up last.
+        # in use, so a hidden one (bit 0 on firmware 1.0.5, which reports No Ack on bit 1) leaves
+        # no gap; any empty slot ends up last.
         if(getattr(self,"errorBoxDisplay",None) is display):
             return
         self.errorBoxDisplay = display

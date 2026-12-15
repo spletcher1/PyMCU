@@ -6,17 +6,22 @@ bus. The protocol is defined by the DFM firmware (DFMV3_V2/src/UART2.c, and DFMV
   * Every frame is COBS encoded and terminated by a single 0x00 byte.
   * Requests start with [ID, command]. Simple requests are [ID, command, ID]. Instruction and
     linkage requests carry a payload followed by a 4-byte big-endian checksum (see Checksum32).
-  * A DFM answers 5 ms (firmware 2.0.x) or 15 ms (older firmware) after a request, plus 2-3 ms
-    to turn its driver on. After its last byte it keeps driving the bus for another 2-3 ms.
-  * A status reply holds up to 60 56-byte status packets (27 127-byte packets from firmware
-    4.0.0, MAX_STATUS_PACKETS_V4; docs/FirmwareCompatibility.md). The DFM keeps them until it is
+  * A DFM answers 5 ms (Paradigm mode) or 15 ms (firmware 1.0.5, and 1.0.5 mode) after a request,
+    plus 2-3 ms to turn its driver on. After its last byte it keeps driving the bus for another
+    2-3 ms.
+  * A status reply holds up to 60 56-byte status packets, or 27 127-byte packets in Paradigm
+    mode (MAX_STATUS_PACKETS_V4; docs/FirmwareCompatibility.md). The DFM keeps them until it is
     ACKed, so packets that were never ACKed are sent again with the next status request.
-    Firmware 3.5.0 and later also take a partial ACK: [ID, 0xF9, index of the last packet kept,
+    In Paradigm mode it also takes a partial ACK: [ID, 0xF9, index of the last packet kept,
     checksum]. The DFM then sends again only the packets after that one.
-  * Firmware 4.0.0 and later take the Paradigm instruction (0xF7, ParadigmInstructionPayload)
-    instead of the old instruction (0xFD), and report Paradigm state in each status packet
+  * Firmware 4.0.2 starts every power-up in 1.0.5 mode: it answers the version request with
+    "1.9.0" and otherwise behaves as firmware 1.0.5, so older MCUs drive it unchanged. The mode
+    request [ID, 0xF6, ID] switches it to Paradigm mode until it is switched off (FirmwareSupport).
+  * In Paradigm mode a DFM takes the Paradigm instruction (0xF7, ParadigmInstructionPayload)
+    instead of the old instruction (0xFD), and reports Paradigm state in each status packet
     (StatusPacket.V4_PACKET_SIZE).
-  * Buffer resets, instructions and linkages are answered with [ID] (ACK) or [0xFE] (NACK).
+  * Buffer resets, instructions, linkages and mode requests are answered with [ID] (ACK) or
+    [0xFE] (NACK).
 
 I2CCOMM talks to legacy V2 DFMs over I2C.
 """
@@ -31,6 +36,7 @@ import smbus2
 from cobs import cobs
 
 import Enums
+import Paradigm
 from StatusPacket import Checksum32, V3_PACKET_SIZE
 
 if "MCU" in platform.node():
@@ -49,9 +55,12 @@ PARADIGM_INSTRUCTION_REQUEST = 0xF7
 LINKAGE_REQUEST = 0xFB
 ACK = 0xFA
 PARTIAL_ACK = 0xF9
-# The partial ACK and the buffer-overflow error bit both arrived in 3.5.0 (no 2.0.2 ever shipped).
-PARTIAL_ACK_FIRMWARE = (3, 5, 0)
-PARADIGM_FIRMWARE = (4, 0, 0)
+# Switches a firmware 4.0.2 DFM from 1.0.5 mode to Paradigm mode (0xF5 is kept for fine mode).
+MODE_REQUEST = 0xF6
+# The first firmware PyMCU drives in Paradigm mode (Paradigm.PARADIGM_FIRMWARE). 2.0.0 to 4.0.1
+# were test builds only.
+PARADIGM_FIRMWARE = Paradigm.PARADIGM_FIRMWARE
+PARADIGM_FIRMWARE_TEXT = "{}.{}.{}".format(*PARADIGM_FIRMWARE)
 # Firmware MAXPACKETS. A reply this full means more packets are waiting on the DFM.
 MAX_STATUS_PACKETS = 60
 MAX_STATUS_PACKETS_V4 = 27
@@ -84,8 +93,11 @@ ACK_FRAME_SIZE = 5
 VERSION_FRAME_SIZE = 50
 STATUS_FRAME_SIZE = 5000
 
-# Reported for firmware older than 2.0.0, which doesn't answer version requests.
+# Reported for firmware 1.0.5, which doesn't answer version requests.
 LEGACY_VERSION = b"1.0.5"
+# What firmware 4.0.2 and later answer in 1.0.5 mode. Older MCUs ignore it and treat the DFM as
+# 1.0.5; PyMCU sends the mode request.
+MODE_1_0_5_VERSION = b"1.9.0"
 # Version requests made when the replies come back garbled.
 VERSION_ATTEMPTS = 3
 
@@ -103,21 +115,31 @@ def FirmwareVersionTuple(version):
     return tuple(int(g) for g in match.groups()) if match else ()
 
 
-def SupportsPartialAck(version):
-    """True if DFM firmware with this version takes partial ACKs."""
-    return FirmwareVersionTuple(version) >= PARTIAL_ACK_FIRMWARE
+def FirmwareSupport(version):
+    """How PyMCU drives a DFM with this firmware version (str or bytes), an Enums.FIRMWARESUPPORT:
+    V1_0_5 for firmware 1.0.5 (no answer), SWITCH_NEEDED for 4.0.2 or later in 1.0.5 mode,
+    PARADIGM for 4.0.2 or later, and UNSUPPORTED for anything else: the 2.0.0 to 4.0.1 test
+    builds, and garbled or missing versions."""
+    if isinstance(version, str):
+        version = version.encode("ascii", errors="replace")
+    if version == LEGACY_VERSION:
+        return Enums.FIRMWARESUPPORT.V1_0_5
+    if version == MODE_1_0_5_VERSION:
+        return Enums.FIRMWARESUPPORT.SWITCH_NEEDED
+    if FirmwareVersionTuple(version) >= PARADIGM_FIRMWARE:
+        return Enums.FIRMWARESUPPORT.PARADIGM
+    return Enums.FIRMWARESUPPORT.UNSUPPORTED
 
 
 def UsesParadigmFirmware(version):
-    """True if DFM firmware with this version takes the Paradigm instruction and sends 127-byte
-    status packets (firmware 4.0.0 and later)."""
-    return FirmwareVersionTuple(version) >= PARADIGM_FIRMWARE
+    """True if a DFM with this firmware version runs in Paradigm mode: it takes the Paradigm
+    instruction and partial ACKs, and sends 127-byte status packets."""
+    return FirmwareSupport(version) == Enums.FIRMWARESUPPORT.PARADIGM
 
 
-def InstructionPayload(instruction, timingSize):
-    """Instruction packet body for firmware before 4.0.0: dark, frequency, pulse width, decay,
-    delay, max time on and the 12 thresholds. Decay, delay and max time on are 2 bytes for
-    firmware 1.0.5 and 4 from 2.0.0.
+def InstructionPayload(instruction):
+    """The 41-byte instruction's body (firmware 1.0.5, and 4.0.2 in 1.0.5 mode): dark, frequency,
+    pulse width, and 2-byte decay, delay and max time on, then the 12 thresholds.
 
     A -1 threshold goes out as 0xFFFF, which the firmware treats as 'never on'.
     """
@@ -125,16 +147,16 @@ def InstructionPayload(instruction, timingSize):
     payload = bytes((1 if instruction.theDarkState == Enums.DARKSTATE.ON else 0,))
     payload += _Field(frequency, 2) + _Field(pulseWidth, 2)
     for value in (decay, delay, maxTimeOn):
-        payload += _Field(value, timingSize)
+        payload += _Field(value, 2)
     for threshold in instruction.adjustedThresholds:
         payload += _Field(threshold, 2)
     return payload
 
 
 def ParadigmInstructionPayload(instruction, number, keepState):
-    """Paradigm instruction body for firmware 4.0.0 and later. The layout is ParseParadigmInstruction()
+    """Paradigm instruction body for Paradigm mode. The layout is ParseParadigmInstruction()
     in DFMV3_V2 src/LEDControl.c: instruction number, Paradigm type, flags (bit 0: keep the Wells'
-    Paradigm state; bit 1, firmware 4.0.1: the ratio types count Contact, set unless the Paradigm
+    Paradigm state; bit 1: the ratio types count Contact, set unless the Paradigm
     says Counter: Events), dark, frequency, pulse
     width, Event gap, Acclimation, the type's 5 settings and the 12 thresholds (0xFFFE On, 0xFFFF Off)."""
     paradigm = instruction.paradigm
@@ -173,8 +195,8 @@ class UARTCOMM:
         self.SendPin.on()
         time.sleep(DRIVER_SETUP_TIME)
         self.thePort.write(frame)
-        # write() returns once the bytes are queued, not once they are sent. A V2 instruction
-        # frame (49 bytes) takes 1.96 ms, so the driver must stay on for the full transmit time
+        # write() returns once the bytes are queued, not once they are sent. A Paradigm instruction
+        # frame takes a few ms, so the driver must stay on for the full transmit time
         # or the closing 0x00 can be cut off and the DFMs never see the frame end. The drain
         # returns at once unless transmission started late.
         time.sleep(max(DRIVER_HOLD_TIME, len(frame) * BYTE_TIME + TX_MARGIN))
@@ -234,7 +256,7 @@ class UARTCOMM:
 
     def GetStatusPacket(self, ID, DFMType, latestOnly, recordSize=V3_PACKET_SIZE):
         """Returns (COBSRESULT, payload); the payload holds whole status records of recordSize
-        bytes (56, or 127 from firmware 4.0.0)."""
+        bytes (56, or 127 in Paradigm mode)."""
         self._SendRequest(ID, LATEST_STATUS_REQUEST if latestOnly else STATUS_REQUEST)
         result, payload = self._ReadFrame(STATUS_FRAME_SIZE, STATUS_TIMEOUT)
         if result == Enums.COBSRESULT.OKAY and len(payload) % recordSize != 0:
@@ -248,7 +270,7 @@ class UARTCOMM:
 
     def SendPartialAck(self, ID, lastIndex):
         """Acknowledges the packets of the last status reply up to and including the one
-        numbered lastIndex. Only for firmware where SupportsPartialAck() is true."""
+        numbered lastIndex. Only in Paradigm mode (UsesParadigmFirmware)."""
         self._SendChecksummedRequest(ID, PARTIAL_ACK, lastIndex.to_bytes(4, "big"))
 
     def GetVersion(self, ID):
@@ -275,16 +297,20 @@ class UARTCOMM:
         self._SendChecksummedRequest(ID, LINKAGE_REQUEST, bytes(linkage[i] for i in range(12)))
         return self._ReadAck(ID)
 
-    def SendInstructionDFMV1_0_5(self, ID, anInstruction):
-        self._SendChecksummedRequest(ID, INSTRUCTION_REQUEST, InstructionPayload(anInstruction, 2))
+    def SendModeRequest(self, ID):
+        """Switches a firmware 4.0.2 DFM in 1.0.5 mode to Paradigm mode, until it is switched off.
+        The DFM empties its record buffer. Returns True if the DFM ACKed it (also when it was
+        already in Paradigm mode)."""
+        self._SendRequest(ID, MODE_REQUEST)
         return self._ReadAck(ID)
 
-    def SendInstructionDFMV2_0(self, ID, anInstruction):
-        self._SendChecksummedRequest(ID, INSTRUCTION_REQUEST, InstructionPayload(anInstruction, 4))
+    def SendInstructionDFMV1_0_5(self, ID, anInstruction):
+        """The 41-byte instruction: firmware 1.0.5, and 4.0.2 in 1.0.5 mode."""
+        self._SendChecksummedRequest(ID, INSTRUCTION_REQUEST, InstructionPayload(anInstruction))
         return self._ReadAck(ID)
 
     def SendParadigmInstruction(self, ID, anInstruction, number, keepState):
-        """Firmware 4.0.0 and later. Returns True if the DFM ACKed it."""
+        """Paradigm mode only. Returns True if the DFM ACKed it."""
         self._SendChecksummedRequest(ID, PARADIGM_INSTRUCTION_REQUEST,
                                      ParadigmInstructionPayload(anInstruction, number, keepState))
         return self._ReadAck(ID)
@@ -351,18 +377,24 @@ def ModuleTest(ID):
     Board.BoardSetup()
     time.sleep(3)
     port = UARTCOMM()
-    print("Version:", port.GetVersion(ID))
+    version = port.GetVersion(ID)
+    print("Version:", version)
+    if FirmwareSupport(version) == Enums.FIRMWARESUPPORT.SWITCH_NEEDED:
+        print("Mode request:", port.SendModeRequest(ID))
+        version = port.GetVersion(ID)
+        print("Version:", version)
+    recordSize = StatusPacket.V4_PACKET_SIZE if UsesParadigmFirmware(version) else V3_PACKET_SIZE
     print("Buffer reset:", port.RequestBufferReset(ID))
     for _ in range(10):
         time.sleep(1)
-        result, payload = port.GetStatusPacket(ID, Enums.DFMTYPE.PLETCHERV3, False)
+        result, payload = port.GetStatusPacket(ID, Enums.DFMTYPE.PLETCHERV3, False, recordSize)
         if result != Enums.COBSRESULT.OKAY:
             print(result)
             continue
         packets = []
-        for i in range(len(payload) // StatusPacket.V3_PACKET_SIZE):
+        for i in range(len(payload) // recordSize):
             sp = StatusPacket.StatusPacket(i, ID, Enums.DFMTYPE.PLETCHERV3)
-            sp.ProcessStatusPacket(payload, datetime.datetime.today(), i)
+            sp.ProcessStatusPacket(payload, datetime.datetime.today(), i, recordSize)
             packets.append(sp)
             print(sp.GetConsolePrintPacket())
         if packets and all(p.processResult == Enums.PROCESSEDPACKETRESULT.OKAY for p in packets):

@@ -1,5 +1,5 @@
 # Training 10: 24-hour progressive-ratio breakpoint,
-# DFMs 1-8. Needs DFM firmware 4.0.1 on every DFM.
+# DFMs 1-8. Needs DFM firmware 4.0.2 on every DFM.
 #
 # Each fly gets 10 closed-loop Activations (Acclimation),
 # then must spend 1 s, 2 s, 3 s ... in contact with the
@@ -16,7 +16,7 @@
 #   1000: ms of contact added for each light, starting
 #     at 1000 for the first light after training
 #   1000000000000: the cap on the requirement; 655350 ms
-#     is the most firmware 4.0.1 takes, which would be
+#     is the most firmware 4.0.2 takes, which would be
 #     reached only at the 655th light.
 # Acclimation is 10. Firmware 2.0.0 to 3.5.1 gave only 9
 # and then a free first light; that is not reproduced.

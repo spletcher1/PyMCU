@@ -9,7 +9,7 @@
 # flickering while a fly moves in and out of the food. MaxOnMs caps how long the light stays on
 # before the next contact; 0 would mean no cap, so the LED would stay on until the fly fed.
 #
-# Needs DFM firmware 2.0.0 or later. PyMCU refuses it for a 1.0.5 board, which would run fixed
+# Needs DFM firmware 4.0.2 or later. PyMCU refuses it for a 1.0.5 board, which would run fixed
 # interval instead without saying so. ID: All makes every connected DFM run it.
 
 [General]

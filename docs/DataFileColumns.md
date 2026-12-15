@@ -1,6 +1,6 @@
-# DFM data file columns (PyMCU 4.0.1)
+# DFM data file columns (PyMCU 4.0.2)
 
-This is the reference for software that reads FLIC data files written by PyMCU 4.0.1, from DFMs with firmware 4.0.1 or later. It describes every column, with most detail on the 64 that follow the original 27 (63 for the Paradigm state, then `BaselineSet`) and on the recording's `Baselines.csv`: what each holds, when it is missing and how that is written, which Programs make it meaningful, and how to use it in analysis and reports. Files from earlier versions differ in a few ways, listed at [the end](#files-from-earlier-versions).
+This is the reference for software that reads FLIC data files written by PyMCU 4.0.2 (the same as PyMCU 4.0.1's), from DFMs with firmware 4.0.2 or later. It describes every column, with most detail on the 64 that follow the original 27 (63 for the Paradigm state, then `BaselineSet`) and on the recording's `Baselines.csv`: what each holds, when it is missing and how that is written, which Programs make it meaningful, and how to use it in analysis and reports. Files from earlier versions differ in a few ways, listed at [the end](#files-from-earlier-versions).
 
 The terms (Paradigm, Interval, Cycle, Event, Activation, Phase, Requirement and so on) have exact meanings, defined in [../CONTEXT.md](../CONTEXT.md). The Paradigm rules are in [ProgramFormat.md](ProgramFormat.md). The lab's analysis software, pyflic, reads these files; how it uses each column is in its `docs/firmware-4-data-in-pyflic.md`, and the end-to-end workflow is in [UserGuide.md](UserGuide.md).
 
@@ -94,17 +94,17 @@ These 27 are unchanged in position and name from PyMCU 3.x. Each row is one Stat
 | `OptoFreq` | int | LED pulse frequency (Hz) of the Paradigm in force. |
 | `OptoPW` | int | LED pulse width (ms) of the Paradigm in force. |
 | `OptoCol1` | int | Bit mask of which OptoLid LEDs were active at the instant the record was taken: bit 0 is Well 1, bit 11 is Well 12. It is a snapshot: a shorter on-period between snapshots won't appear. Use `OnMs` for exposure. |
-| `OptoCol2` | int | Always 0 with firmware 4.0.1 and later. |
+| `OptoCol2` | int | Always 0 with firmware 1.0.5 and 4.0.2 and later. |
 | `Error` | int | The DFM's error flags. 0 means none. Errors are also explained in `Messages.csv`. |
 | `Index` | int | The DFM's own record counter, from 1 at the start of recording. A gap means records were lost; they are never filled in or interpolated. If a DFM restarts on its own (a power dip, say), its counter starts again at 1; PyMCU then adds an offset so `Index` and the times carry on, and the jump in `Index` covers the time the DFM was restarting. `Messages.csv` reports the restart and the missing range. |
 
-`Dark`, `OptoFreq` and `OptoPW` are taken from the instruction the DFM reports it was running, not just from the Program's schedule. Older firmware (see [New columns](#new-columns)) reports none, so its values come from the schedule. In baseline records from before any instruction, they are 0.
+`Dark`, `OptoFreq` and `OptoPW` are taken from the instruction the DFM reports it was running, not just from the Program's schedule. In baseline records from before any instruction, they are 0. Firmware 1.0.5 (see [New columns](#new-columns)) reports no instruction number, but sends all three in each record, so they come from the DFM too: the settings it was running when it took the record.
 
 ## New columns
 
 These 64 follow `Index`, in this order: `Interval`, `Cycle`, `Paradigm`, then `Phase1`–`12`, `Activations1`–`12`, `Requirement1`–`12`, `Progress1`–`12`, `OnMs1`–`12`, `BaselineSet`. The number after each name is the Well, 1–12, in the same order as `W1`–`W12`.
 
-The first 63 come from the DFM, which reports them from firmware 4.0.1. **Older firmware**, in this document, means 1.0.5, 2.x and 3.x, which don't report them: for those boards every one of the 63 is `NA`. `BaselineSet` is written by the MCU for every board ([BaselineSet](#baselineset)).
+The first 63 come from the DFM, which reports them from firmware 4.0.2. **Firmware 1.0.5** doesn't report them: for those boards every one of the 63 is `NA`. `BaselineSet` is written by the MCU for every board ([BaselineSet](#baselineset)).
 
 ### Interval
 
@@ -166,7 +166,7 @@ Ratio Paradigms only (ProgressiveRatio and FixedRatio): what the Well must produ
 
 - FixedRatio: always the Paradigm's `Ratio`.
 - ProgressiveRatio: the k-th Main-phase Activation needs, with Arithmetic Series, `FirstRequirement + Step × (k − 1)`, or with Exponential Series, `round(Scale × e^(Rate × k) − Scale)`, capped at `Cap`. Acclimation Activations don't advance k.
-- `NA` for every other Paradigm type, in Interval 0, for Wells set to `On` or `Off` (the DFM reports 0 for them, and a Well that runs a ratio Paradigm never has a Requirement of 0) and for older firmware.
+- `NA` for every other Paradigm type, in Interval 0, for Wells set to `On` or `Off` (the DFM reports 0 for them, and a Well that runs a ratio Paradigm never has a Requirement of 0) and for firmware 1.0.5.
 - During Acclimation it is reported too: it is the first Main-phase Requirement (seen with FixedRatio on 10/17/2026).
 - It carries over between Intervals that name the same Paradigm, and starts again at the first Requirement when the Paradigm changes.
 
@@ -192,7 +192,7 @@ Which set of Baselines the Well thresholds were measured from for this record: a
 
 - `Baseline: Yes`: set 1, the Starting baseline, in every row from Interval 1 on.
 - `Baseline: Adaptive`: a new set each time the MCU sent different Baselines: when a new Interval or Cycle starts with changed values, and within an Interval when a tracked baseline has moved 10 counts or more (checked every 10 minutes). See [ProgramFormat.md](ProgramFormat.md#adaptive-baseline) for the rules.
-- Each record carries the number of the instruction it ran, so the set is exact. Older firmware doesn't, so its records take the set of the last instruction it acknowledged, which can be one read (up to 4 s) late. Under `Adaptive` these boards get a new set only at an Interval or Cycle change.
+- Each record carries the number of the instruction it ran, so the set is exact. Firmware 1.0.5 doesn't, so its records take the set of the last instruction it acknowledged, which can be one read (up to 4 s) late. Under `Adaptive` these boards get a new set only at an Interval or Cycle change.
 - `NA` in Interval 0, for an instruction outside the Program (such as all LEDs off after it ends) and with `Baseline: No`.
 
 ### Baselines.csv
@@ -223,11 +223,11 @@ Every missing value is written as `NA`. Nothing is left empty.
 
 | Column | `NA` when | Other special value |
 |---|---|---|
-| `Interval` | The DFM ran an instruction outside the Program after the Program started (e.g. after it ended); older firmware | `0` for baseline records before the first Interval |
-| `Cycle` | `Interval` is 0 or `NA`; older firmware | |
-| `Paradigm` | Interval 0 before the DFM had an instruction PyMCU knows; older firmware | `Idle` outside the Program |
-| `Phase`, `Activations`, `OnMs` | Older firmware only | |
-| `Requirement`, `Progress` | Any Paradigm other than ProgressiveRatio or FixedRatio; Wells set to `On` or `Off`; older firmware | |
+| `Interval` | The DFM ran an instruction outside the Program after the Program started (e.g. after it ended); firmware 1.0.5 | `0` for baseline records before the first Interval |
+| `Cycle` | `Interval` is 0 or `NA`; firmware 1.0.5 | |
+| `Paradigm` | Interval 0 before the DFM had an instruction PyMCU knows; firmware 1.0.5 | `Idle` outside the Program |
+| `Phase`, `Activations`, `OnMs` | Firmware 1.0.5 only | |
+| `Requirement`, `Progress` | Any Paradigm other than ProgressiveRatio or FixedRatio; Wells set to `On` or `Off`; firmware 1.0.5 | |
 | `BaselineSet` | Interval 0; an instruction outside the Program; `Baseline: No` | |
 
 `NA` in these columns means "doesn't apply", not "lost data". Lost records leave no row at all; detect them from gaps in `Index`.
@@ -240,8 +240,8 @@ Every missing value is written as `NA`. Nothing is left empty.
 | ClosedLoop | always `M` | yes: one per contact plus its hold | `NA` | yes | Light follows feeding. An Activation is cut off after `MaxOnMs`, and the LED stays off until that Event ends. |
 | FixedInterval | `A`/`M` if `Acclimation` | yes: each is exactly `ActivationMs` in Main | `NA` | yes | A new Activation can't start until `LockoutMs` after the previous one started. |
 | NonFeeding | always `M` | yes: each period the LED is lit | `NA` | yes | The LED is lit when the fly is **not** feeding: on at the start, off during contact, on again `OnDelayMs` after contact ends. |
-| ProgressiveRatio | `A`/`M` if `Acclimation` | yes | yes | yes | Needs firmware 4.0.1. |
-| FixedRatio | `A`/`M` if `Acclimation` | yes | yes (Requirement = `Ratio`) | yes | Needs firmware 4.0.1. |
+| ProgressiveRatio | `A`/`M` if `Acclimation` | yes | yes | yes | Needs firmware 4.0.2. |
+| FixedRatio | `A`/`M` if `Acclimation` | yes | yes (Requirement = `Ratio`) | yes | Needs firmware 4.0.2. |
 
 - **Thresholds:** a Well with an `On` threshold is lit for the whole Interval whatever the Paradigm; a Well with `Off` is never lit by its own behaviour. An `Off` Well produces no Activations or Progress of its own. Read each Well's threshold for the Interval from `Program.txt`.
 - **Linkage:** Wells with the same Linkage number light together. Each Well keeps its own Phase, Activations, Requirement and Progress, but `OnMs` and `OptoCol1` show the shared light. In a choice chamber (`Linkage: 1,1,2,2,…`) with one Well triggering and the other `Off`, the triggering Well has the Activations and both have the same `OnMs`. Control flies yoked by Linkage to a treatment Well have `OnMs` but no Activations.
@@ -261,7 +261,7 @@ Feeding itself is analysed from `W1`–`W12` as before; the new columns describe
 - **Contact time towards the light:** under `Counter Contact`, the Requirement met at each Activation is the ms of contact it took, and `Progress` at the end is the contact made towards the next one.
 - **Timing resolution:** records are 200 ms snapshots, so an Activation's start can only be placed within 200 ms. `OnMs` tells how much of a record was lit.
 
-Reports should state, per DFM: the firmware version (shown on PyMCU's DFM page; it isn't written to the recording folder, but the new columns being `NA` throughout means older firmware), the Program type, Linkage, each Paradigm with its type and settings, and each Interval's thresholds and length. All of this is in `Program.txt`.
+Reports should state, per DFM: the firmware version (shown on PyMCU's DFM page; it isn't written to the recording folder, but the new columns being `NA` throughout means firmware 1.0.5), the Program type, Linkage, each Paradigm with its type and settings, and each Interval's thresholds and length. All of this is in `Program.txt`.
 
 ## Checks worth running
 
@@ -286,8 +286,8 @@ pyflic reads all of these. The header tells them apart:
 
 | Header | Written by |
 |---|---|
-| 91 columns, `NA` throughout the 63 Paradigm columns | PyMCU 4.0.1 with older firmware. `BaselineSet` and `Baselines.csv` are there as usual. |
-| 27 columns, ending `Index` | PyMCU 3.x. Under firmware 2.x and 3.x, a Well in Acclimation had 65,536 added to its `W` value: subtract it if `W` > 1023. |
+| 91 columns | PyMCU 4.0.1: the same as PyMCU 4.0.2's. Its test boards on firmware 2.x and 3.x have `NA` throughout the 63 Paradigm columns, as 1.0.5 boards do, and its 4.0.0 and 4.0.1 boards fill them. |
+| 27 columns, ending `Index` | PyMCU 3.x. Under test firmware 2.x and 3.x, a Well in Acclimation had 65,536 added to its `W` value: subtract it if `W` > 1023. |
 | 90 or 102 columns | PyMCU 4.0.0 and its development builds |
 
 In a `Program.txt` from before PyMCU 4.0.1, a ratio Paradigm's line has no `Counter`: those Paradigms counted Events. [FirmwareCompatibility.md](FirmwareCompatibility.md#data-files-from-earlier-versions) lists every other difference.

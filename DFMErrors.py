@@ -10,30 +10,27 @@ DEFAULT_ERROR_DISPLAY = [
     ("DMA Rx", "", (4,)), ("P Size", "", (5,)), ("AI Int", "", (6,)), ("O Int", "", (7,)),
 ]
 
-# Bits 2-7 mean the same in every V3 firmware since April 2021 (DFMV3 and DFMV3_V2).
+# Bits 2-7 mean the same in firmware 1.0.5 (DFMV3) and 4.0.2 (DFMV3_V2), in both its modes.
 P_TYPE_MASK = 0x04
 _V3_COMMON = [
-    ("P Type", "A request had an unknown command. Firmware older than 2.0.0 also sets this when asked for its version.", (2,)),
+    ("P Type", "A request had an unknown command. Firmware 1.0.5 also sets this when asked for its version.", (2,)),
     ("DMA Tx", "UART transmit DMA error.", (3,)),
-    ("DMA Rx", "UART receive DMA error. From firmware 3.5.0, also a receive overrun, after which the DFM recovers.", (4,)),
+    ("DMA Rx", "UART receive DMA error. From firmware 4.0.2, also a receive overrun, after which the DFM recovers.", (4,)),
     ("P Size", "A request had the wrong length.", (5,)),
     ("AI Int", "New ADC readings arrived before the last ones were used.", (6,)),
     ("O Int", "The 1 ms timer ticked before the main loop handled the last tick.", (7,)),
 ]
 
-# Firmware before 3.5.0 reports a missing ACK on bit 1 (DFMV3, including its 2.0.0 build) or on
-# bit 0 (DFMV3_V2 2.0.0 and 2.0.1), and the version string doesn't say which. Nothing else sets
-# bits 0 or 1 in a way that reaches the MCU, so both show as "No Ack".
-V3_ERROR_DISPLAY_BEFORE_3_5_0 = [
-    ("No Ack", "The MCU didn't acknowledge the last status packets, so the DFM sent them again.", (0, 1)),
+# Firmware 1.0.5, and 4.0.2 in 1.0.5 mode: a missing ACK is reported on bit 1. In 1.0.5 mode a
+# buffer overflow is reported there too, as 1.0.5 has no bit for it.
+ERROR_DISPLAY_1_0_5 = [
     None,
+    ("No Ack", "The MCU didn't acknowledge the last status packets, so the DFM sent them again.", (1,)),
 ] + _V3_COMMON
 
-# Firmware 3.5.0 and later, the release that also added the partial ACK. Bit 1 reports that the
-# status buffer overflowed.
+# Paradigm mode: bit 0 is a missing ACK, bit 1 that the status buffer overflowed.
 OVERFLOW_MASK = 0x02
-OVERFLOW_BIT_FIRMWARE = COMM.PARTIAL_ACK_FIRMWARE
-V3_ERROR_DISPLAY = [
+ERROR_DISPLAY_PARADIGM = [
     ("No Ack", "The MCU didn't acknowledge the last status packets, so the DFM sent them again.", (0,)),
     ("Overflow", "The DFM's status buffer filled up and its oldest packets were overwritten.", (1,)),
 ] + _V3_COMMON
@@ -49,7 +46,7 @@ def BitLabel(display, bit):
 
 def V3ErrorDisplay(version):
     """Error checkboxes for a V3 DFM running this firmware version."""
-    return V3_ERROR_DISPLAY if COMM.FirmwareVersionTuple(version) >= OVERFLOW_BIT_FIRMWARE else V3_ERROR_DISPLAY_BEFORE_3_5_0
+    return ERROR_DISPLAY_PARADIGM if COMM.UsesParadigmFirmware(version) else ERROR_DISPLAY_1_0_5
 
 
 class DFMErrors:

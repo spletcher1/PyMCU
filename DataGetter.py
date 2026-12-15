@@ -8,7 +8,7 @@ import time
 import COMM
 import EnvironmentalMonitor
 import StatusPacket
-from Enums import COBSRESULT, COMMANDTYPE, COMMTYPE, DFMTYPE, PROCESSEDPACKETRESULT, STATUSREQUESTTYPE
+from Enums import COBSRESULT, COMMANDTYPE, COMMTYPE, DFMTYPE, FIRMWARESUPPORT, PROCESSEDPACKETRESULT, STATUSREQUESTTYPE
 
 # The reader runs in a forked process that inherits this object's state. Python 3.14 makes
 # forkserver the default on Linux, which would try to pickle the object instead.
@@ -109,18 +109,17 @@ class DataGetter:
     ## These return True only if the DFM acknowledged the command.
     def SendBufferReset(self,ID):
         return self._Request(COMMANDTYPE.BUFFER_RESET,[ID],3) is True
-    def SendInstructionDFMV2_0(self,ID,currentInstruction):
-        return self._Request(COMMANDTYPE.INSTRUCTION_V2,[ID,currentInstruction],3) is True
     def SendInstructionDFMV1_0_5(self,ID,currentInstruction):
         return self._Request(COMMANDTYPE.INSTRUCTION_V1_0_5,[ID,currentInstruction],3) is True
     def SendParadigmInstruction(self,ID,currentInstruction,number,keepState):
-        ## Firmware 4.0.0 and later.
+        ## Paradigm mode only.
         return self._Request(COMMANDTYPE.INSTRUCTION_PARADIGM,[ID,currentInstruction,number,keepState],3) is True
     def SendLinkage(self,ID,currentLinkage):
         return self._Request(COMMANDTYPE.LINKAGE,[ID,currentLinkage],3) is True
     def GetVersion(self,ID):
         ## Returns the version as bytes (b'1.0.5' if the DFM doesn't answer), or None if the
-        ## replies were garbled or the request timed out.
+        ## replies were garbled or the request timed out. A DFM in 1.0.5 mode is switched to
+        ## Paradigm mode first (_ReadVersion), so this returns 1.9.0 only if the switch failed.
         return self._Request(COMMANDTYPE.GET_VERSION,[ID],3)
     def SendFrequency(self,ID,frequency):
         self._Command(COMMANDTYPE.SEND_FREQ,[ID,frequency])
@@ -254,8 +253,6 @@ class DataGetter:
             self._Answer(command, self.theCOMM.SendLinkage(args[0],args[1]))
         elif(commandType==COMMANDTYPE.INSTRUCTION_V1_0_5):
             self._Answer(command, self.theCOMM.SendInstructionDFMV1_0_5(args[0],args[1]))
-        elif(commandType==COMMANDTYPE.INSTRUCTION_V2):
-            self._Answer(command, self.theCOMM.SendInstructionDFMV2_0(args[0],args[1]))
         elif(commandType==COMMANDTYPE.INSTRUCTION_PARADIGM):
             self._Answer(command, self.theCOMM.SendParadigmInstruction(args[0],args[1],args[2],args[3]))
         elif(commandType==COMMANDTYPE.SEND_DARK):
@@ -282,12 +279,25 @@ class DataGetter:
             self.bufferResetTimes[ID] = time.monotonic()
         return isReset
 
-    def _ReadVersion(self,ID):
+    def _ReadVersion(self,ID,switch=True):
         """Asks a DFM for its firmware version and keeps it, as it decides the record size. Only
         firmware 1.0.5, which has no version request, is expected not to answer, so a board
         already known to run a later version keeps it when a request goes unanswered. Returns the
-        version, or None if every reply was garbled."""
+        version, or None if every reply was garbled.
+
+        A board in 1.0.5 mode (COMM.MODE_1_0_5_VERSION) is sent the mode request when switch is
+        True, and its version is read again. If the switch fails, 1.9.0 is kept and returned, and
+        the next version read tries again."""
         version = self.theCOMM.GetVersion(ID)
+        if(switch and version == COMM.MODE_1_0_5_VERSION):
+            if(self.theCOMM.SendModeRequest(ID)):
+                print(f"DFM {ID} switched to Paradigm mode")
+                # The DFM emptied its buffer, so the next read holds only 127-byte records.
+                switched = self.theCOMM.GetVersion(ID)
+                if(switched is not None and switched != COMM.LEGACY_VERSION):
+                    version = switched
+            else:
+                print(f"DFM {ID} didn't acknowledge the mode request")
         known = self.firmwareVersions.get(ID)
         if(version == COMM.LEGACY_VERSION and known not in (None, COMM.LEGACY_VERSION)):
             print(f"No answer to the version request ({ID}); keeping {known!r}")
@@ -298,16 +308,20 @@ class DataGetter:
 
     def _RecheckRecordSize(self,info,size):
         """Called when a reply isn't a whole number of the records expected. If it is a whole
-        number of the other size, the firmware version was misread (for example a 4.0.0 board
-        whose version reply was lost, taken for 1.0.5), so it is read again. Returns True if the
-        record size changed."""
+        number of the other size, the firmware version was misread (for example a 4.0.2 board
+        whose version reply was lost, taken for 1.0.5), or the board restarted into 1.0.5 mode, so
+        it is read again. Returns True if the record size changed.
+
+        No mode request goes out here: the 56-byte records of a restarted board must be parsed and
+        ACKed first, as the switch empties its buffer. The DFM then reads its version again
+        (DFM._AcceptPacket), and that read switches it."""
         other = StatusPacket.V3_PACKET_SIZE if self._RecordSize(info) == StatusPacket.V4_PACKET_SIZE else StatusPacket.V4_PACKET_SIZE
         if(info.DFMType != DFMTYPE.PLETCHERV3 or size == 0 or size % other != 0):
             return False
         print(f"Records from {info.ID} are {other} bytes; reading its firmware version again")
         # The record size shows the known version is wrong, so an unanswered request counts.
         self.firmwareVersions.pop(info.ID, None)
-        self._ReadVersion(info.ID)
+        self._ReadVersion(info.ID,switch=False)
         return self._RecordSize(info) == other
 
     def ReadWorker(self):
@@ -345,6 +359,9 @@ class DataGetter:
         generation = self.busGeneration
         lagging = []
         for info in infos:
+            if(self._IsUnsupported(info)):
+                # Test firmware PyMCU doesn't drive; DFM.ReadFirmwareVersion says so once.
+                continue
             try:
                 result,payload=self.theCOMM.GetStatusPacket(info.ID,info.DFMType,self.getLatestStatusOnly,self._RecordSize(info))
                 readTime = time.monotonic()
@@ -385,15 +402,22 @@ class DataGetter:
             # a missed ACK and sets the No Ack error bit.
             self.theCOMM.SendAck(info.ID)
         elif(numGood > 0 and info.DFMType == DFMTYPE.PLETCHERV3 and
-             COMM.SupportsPartialAck(self.firmwareVersions.get(info.ID, b""))):
+             COMM.UsesParadigmFirmware(self.firmwareVersions.get(info.ID, b""))):
             # The good packets are kept, so the DFM need only send the rest again.
             self.theCOMM.SendPartialAck(info.ID, packList[numGood-1].recordIndex)
 
     def _RecordSize(self,info):
-        """Status record size: 127 bytes from DFM firmware 4.0.0, 56 before (and for the EnvMon)."""
+        """Status record size: 127 bytes in Paradigm mode, 56 otherwise (firmware 1.0.5, 1.0.5
+        mode, and the EnvMon)."""
         if(info.DFMType==DFMTYPE.PLETCHERV3 and COMM.UsesParadigmFirmware(self.firmwareVersions.get(info.ID, b""))):
             return StatusPacket.V4_PACKET_SIZE
         return StatusPacket.V3_PACKET_SIZE
+
+    def _IsUnsupported(self,info):
+        """True for a DFM whose version is known and isn't one PyMCU drives (2.0.0 to 4.0.1)."""
+        version = self.firmwareVersions.get(info.ID)
+        return (info.DFMType==DFMTYPE.PLETCHERV3 and version is not None and
+                COMM.FirmwareSupport(version)==FIRMWARESUPPORT.UNSUPPORTED)
 
     def _FailedPacket(self,info,result):
         packet=StatusPacket.StatusPacket(0,info.ID,info.DFMType)
