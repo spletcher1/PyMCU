@@ -56,7 +56,10 @@ LINKAGE_REQUEST = 0xFB
 ACK = 0xFA
 PARTIAL_ACK = 0xF9
 # Switches a firmware 4.0.2 DFM from 1.0.5 mode to Paradigm mode (0xF5 is kept for fine mode).
+# It carries a key and a checksum, as an older MCU's buffer reset (0xFE) differs from 0xF6 in one
+# bit, and a switch it made by mistake would leave that MCU unable to read the DFM.
 MODE_REQUEST = 0xF6
+MODE_REQUEST_KEY = b"PDGM"
 # The first firmware PyMCU drives in Paradigm mode (Paradigm.PARADIGM_FIRMWARE). 2.0.0 to 4.0.1
 # were test builds only.
 PARADIGM_FIRMWARE = Paradigm.PARADIGM_FIRMWARE
@@ -307,8 +310,8 @@ class UARTCOMM:
     def SendModeRequest(self, ID):
         """Switches a firmware 4.0.2 DFM in 1.0.5 mode to Paradigm mode, until it is switched off.
         The DFM empties its record buffer. Returns True if the DFM ACKed it (also when it was
-        already in Paradigm mode)."""
-        self._SendRequest(ID, MODE_REQUEST)
+        already in Paradigm mode). A request that arrives damaged isn't answered."""
+        self._SendChecksummedRequest(ID, MODE_REQUEST, MODE_REQUEST_KEY)
         return self._ReadAck(ID)
 
     def SendInstructionDFMV1_0_5(self, ID, anInstruction):

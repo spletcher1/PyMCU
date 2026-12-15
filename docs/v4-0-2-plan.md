@@ -59,7 +59,7 @@ The test-only PyMCU 3.5.x also sends 41 bytes to a board whose reply parses belo
 |---|---|---|
 | How the DFM tells old PyMCU from new | It doesn't detect the old one. It starts every power-up in **1.0.5 mode**. PyMCU 4.0.2 switches it to **Paradigm mode** with a new request. | No request tells the old PyMCU apart in time. The first status request needs a record size before the DFM could know a version request is never coming. `Pi4Dev` asks for the version too, so asking doesn't mark a new PyMCU. |
 | What the DFM says in 1.0.5 mode | Answers the version request with `1.9.0` (agreed 14 December 2026) | The 1.x releases never ask. `Pi4Dev` handles the reply as it handles a 1.0.5 board's silence ([Situation](#situation)). PyMCU 4.0.2 then switches only boards that answer `1.9.0`, so a real 1.0.5 board never receives a command it doesn't know. `1.0.5` and `1.0.6` are real DFMV3 tags, so they aren't reused. |
-| The mode request | New command 0xF6, a short request `[ID, 0xF6, ID]`, ACKed | 0xF6 is free in every firmware and in PyMCU. 0xF5 is taken by the fine-mode plan. |
+| The mode request | New command 0xF6, `[ID, 0xF6, 'P', 'D', 'G', 'M', checksum]`, ACKed | 0xF6 is free in every firmware and in PyMCU. 0xF5 is taken by the fine-mode plan. The key and checksum were added after review: 0xFE differs from 0xF6 in one bit, so a short request would let noise on an older MCU's buffer reset switch the board, which that MCU could then no longer read. |
 | Going back to 1.0.5 mode | Only by power-up | Keeps both sides simple. Moving a DFM from a PyMCU 4.0.2 MCU to an older one means switching it off and on, and the user docs say so. |
 | Light rules in 1.0.5 mode | The 0xFD instruction is translated into the equivalent ClosedLoop or FixedInterval Paradigm, and runs on the 4.x engine | 1.0.5 has only four reachable rules, and each one maps exactly (see [Translation](#translating-the-41-byte-instruction)). One engine to maintain. A PC test runs the 1.0.5 code beside the translation and compares every millisecond. |
 | Records in 1.0.5 mode | Built in the 56-byte 1.0.5 layout when captured, and stored in the same ring | The 127-byte record has no frequency, pulse width or dark fields, and holds averages, not sums, so it can't be converted when sent. The ring's 99,060 bytes hold 1,768 56-byte records (5.9 min), more than 1.0.5's 1,500. |
@@ -154,7 +154,7 @@ Each stage ends when its criterion holds. Bench checks need real boards; everyth
 | 0xFE buffer reset | `InitializeStatusPacketBuffer()` only. 1.0.5 left its light rules running through a reset. | As now, with `ResetParadigmState()` |
 | 0xFD old instruction | Decoded length must be 41 and the checksum good, otherwise NACK. Then [translated](#translating-the-41-byte-instruction) and run through `ExecuteParadigmInstruction()`'s three calls. ACK. | NACK, as now |
 | 0xF7 Paradigm instruction | Unknown command: 0x04, no reply | As now |
-| 0xF6 mode request (new) | Raw length 4, IDs at [1] and [3], as the other short requests. Switches ([below](#the-switch)), then ACK. | ACK, nothing else |
+| 0xF6 mode request (new) | Decoded length 10, key `PDGM` at [2..5], checksum as the instructions. Switches ([below](#the-switch)), then ACK. A damaged request: no reply, 0x04, as 1.0.5. | ACK, nothing else |
 | 0xFB Linkage | As now | As now |
 | 0xFA ACK | As now | As now |
 | 0xF9 partial ACK | Unknown command: 0x04 | As now |
@@ -221,7 +221,7 @@ The Linkage (0xFB) is untouched by an instruction in both firmwares.
 
 ### The switch
 
-On 0xF6 in 1.0.5 mode:
+On a valid 0xF6 in 1.0.5 mode:
 
 1. Empty the ring: `head = tail = tailPlaceHolder`, no records. Clear `isStatusSetAwaitingAck`, and set `isAckReceived = 1`.
 2. Leave the record counter, the error byte, the light rules and the Linkage as they are.
@@ -284,7 +284,7 @@ It also:
 
 ### COMM.py
 
-- `MODE_1_0_5_VERSION = b"1.9.0"`; `PARADIGM_FIRMWARE = (4, 0, 2)`; `MODE_REQUEST = 0xF6`.
+- `MODE_1_0_5_VERSION = b"1.9.0"`; `PARADIGM_FIRMWARE = (4, 0, 2)`; `MODE_REQUEST = 0xF6`; `MODE_REQUEST_KEY = b"PDGM"`.
 - `SendModeRequest(ID)`: `_SendRequest(ID, MODE_REQUEST)`, then waits for the ACK as `SendBufferReset` does. Returns True if ACKed.
 - `FirmwareSupport(version)` returns one of:
   - `V1_0_5` for `LEGACY_VERSION`;

@@ -402,7 +402,8 @@ class Reader(unittest.TestCase):
         comm._Send = lambda frame: sent.append(bytes(frame))
         comm._ReadFrame = lambda maxBytes, timeout: (Enums.COBSRESULT.OKAY, bytes([5]))
         self.assertTrue(comm.SendModeRequest(5))
-        self.assertEqual(sent, [bytes([5, 0xF6, 5])])
+        # [ID, 0xF6, "PDGM", checksum]: firmware 4.0.2 src/UART2.c checks all ten bytes.
+        self.assertEqual(sent[0].hex(), "05f65044474dfffffddd")
         comm._ReadFrame = lambda maxBytes, timeout: (Enums.COBSRESULT.OKAY, bytes([0xFE]))
         self.assertFalse(comm.SendModeRequest(5))
 
