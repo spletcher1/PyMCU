@@ -169,7 +169,7 @@ class Versions(unittest.TestCase):
 
     def test_error_labels_per_firmware(self):
         old, paradigm = DFMErrors.ERROR_DISPLAY_1_0_5, DFMErrors.ERROR_DISPLAY_PARADIGM
-        # 4.0.2 in 1.0.5 mode reports No Ack (and an overflow) on bit 1, as 1.0.5 does.
+        # 4.0.2 in 1.0.5 mode reports No Ack on bit 1, as 1.0.5 does, and no overflow.
         for version in ("1.0.5", "1.9.0"):
             self.assertIs(DFMErrors.V3ErrorDisplay(version), old, version)
         self.assertIs(DFMErrors.V3ErrorDisplay("4.0.2"), paradigm)
@@ -361,6 +361,48 @@ class Reader(unittest.TestCase):
         self.assertEqual(comm.GetVersion(5), COMM.MODE_1_0_5_VERSION)
         replies[:] = [garbled] * COMM.VERSION_ATTEMPTS
         self.assertIsNone(comm.GetVersion(5))
+
+    def ScriptedCOMM(self, replies):
+        """A UARTCOMM whose version requests get these replies in turn: bytes, None for no
+        answer, or "garbled". Returns it with the list of requests it sent."""
+        results = {None: (Enums.COBSRESULT.NOANSWER, b""), "garbled": (Enums.COBSRESULT.INCOMPLETEPACKET, b"")}
+        frames = [results[r] if r in results else (Enums.COBSRESULT.OKAY, r) for r in replies]
+        comm, sent = object.__new__(COMM.UARTCOMM), []
+        comm._ReadFrame = lambda maxBytes, timeout: frames.pop(0)
+        comm._SendRequest = lambda ID, command: sent.append(command)
+        comm._SendChecksummedRequest = lambda ID, command, payload: sent.append(command)
+        return comm, sent
+
+    def test_version_pymcu_doesnt_drive_must_come_twice(self):
+        # The reply has no checksum. One flipped bit turns 4.0.2 into 4.0.0, and a refused board
+        # isn't read or asked again until Find DFM, so such an answer needs a second, equal one.
+        for replies, version, requests in (
+                ([b"4.0.0", b"4.0.2"], b"4.0.2", 2),
+                ([b"1.8.0", b"1.9.0"], b"1.9.0", 2),
+                ([b"4.0.1", b"4.0.1"], b"4.0.1", 2),             # really test firmware
+                ([b"4.0.1", "garbled", b"4.0.1"], b"4.0.1", 3),
+                ([b"4.0.0", b"4.0.1", "garbled"], None, 3),      # nothing settled: asked again later
+                ([b"4.0.2"], b"4.0.2", 1)):
+            comm, sent = self.ScriptedCOMM(replies)
+            self.assertEqual(comm.GetVersion(5), version, replies)
+            self.assertEqual(len(sent), requests, replies)
+        # Through the reader: the board stays one it reads.
+        comm, sent = self.ScriptedCOMM([b"4.0.0", b"4.0.2"])
+        getter = MakeGetter({5: b"4.0.2"}, comm)
+        self.assertEqual(getter._ReadVersion(5), b"4.0.2")
+        self.assertFalse(getter._IsUnsupported(DataGetter.DFMInfo(5, Enums.DFMTYPE.PLETCHERV3)))
+
+    def test_silences_must_be_in_a_row(self):
+        # A reply that can't be read still shows that something answered, which a 1.0.5 board
+        # never does: the silences on either side of it don't add up to 1.0.5.
+        for replies, version in (
+                ([None, "garbled", None], None),
+                ([None, b"junk", None], None),
+                (["garbled", None, None], COMM.LEGACY_VERSION),
+                ([None, None], COMM.LEGACY_VERSION)):
+            comm, sent = self.ScriptedCOMM(replies)
+            self.assertEqual(comm.GetVersion(5), version, replies)
+            self.assertEqual(len(sent), len(replies), replies)
 
     def test_known_version_kept_when_unanswered(self):
         getter = MakeGetter({5: b"4.0.2"}, FakeCOMM(versions=[COMM.LEGACY_VERSION, None, b"4.1.0"]))

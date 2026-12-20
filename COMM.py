@@ -16,12 +16,13 @@ bus. The protocol is defined by the DFM firmware (DFMV3_V2/src/UART2.c, and DFMV
     checksum]. The DFM then sends again only the packets after that one.
   * Firmware 4.0.2 starts every power-up in 1.0.5 mode: it answers the version request with
     "1.9.0" and otherwise behaves as firmware 1.0.5, so older MCUs drive it unchanged. The mode
-    request [ID, 0xF6, ID] switches it to Paradigm mode until it is switched off (FirmwareSupport).
+    request [ID, 0xF6, 'P', 'D', 'G', 'M', checksum] switches it to Paradigm mode until it is
+    switched off (FirmwareSupport).
   * In Paradigm mode a DFM takes the Paradigm instruction (0xF7, ParadigmInstructionPayload)
     instead of the old instruction (0xFD), and reports Paradigm state in each status packet
     (StatusPacket.V4_PACKET_SIZE).
   * Buffer resets, instructions, linkages and mode requests are answered with [ID] (ACK) or
-    [0xFE] (NACK).
+    [0xFE] (NACK). A mode request that arrives damaged isn't answered at all.
 
 I2CCOMM talks to legacy V2 DFMs over I2C.
 """
@@ -103,9 +104,9 @@ LEGACY_VERSION = b"1.0.5"
 MODE_1_0_5_VERSION = b"1.9.0"
 # Version requests made when the replies come back garbled or missing.
 VERSION_ATTEMPTS = 3
-# Unanswered version requests before a DFM is taken to run firmware 1.0.5. One lost reply mustn't
-# do it: a 4.0.2 board in 1.0.5 mode sends the same records as 1.0.5, so nothing would show the
-# mistake, and the board would never be switched to Paradigm mode.
+# Version requests in a row that must go unanswered before a DFM is taken to run firmware 1.0.5.
+# One lost reply mustn't do it: a 4.0.2 board in 1.0.5 mode sends the same records as 1.0.5, so
+# nothing would show the mistake, and the board would never be switched to Paradigm mode.
 LEGACY_SILENCES = 2
 
 
@@ -281,10 +282,15 @@ class UARTCOMM:
         self._SendChecksummedRequest(ID, PARTIAL_ACK, lastIndex.to_bytes(4, "big"))
 
     def GetVersion(self, ID):
-        """The DFM's firmware version as bytes, LEGACY_VERSION if LEGACY_SILENCES requests go
-        unanswered (firmware 1.0.5 has no version request, and logs each one as an unknown
-        command), or None if no request got a readable reply."""
+        """The DFM's firmware version as bytes, LEGACY_VERSION if LEGACY_SILENCES requests in a
+        row go unanswered (firmware 1.0.5 has no version request, and logs each one as an unknown
+        command), or None if the requests settled nothing.
+
+        The reply carries no checksum, so a version PyMCU doesn't drive counts only once it has
+        come twice: a single damaged reply (4.0.2 read as 4.0.0) mustn't get a good DFM refused,
+        as a refused DFM isn't read or asked again until the next Find DFM."""
         unanswered = 0
+        unconfirmed = None
         for _ in range(VERSION_ATTEMPTS):
             self._SendRequest(ID, VERSION_REQUEST)
             result, reply = self._ReadFrame(VERSION_FRAME_SIZE, REPLY_TIMEOUT)
@@ -293,8 +299,12 @@ class UARTCOMM:
                 if unanswered >= LEGACY_SILENCES:
                     return LEGACY_VERSION
                 continue
+            # Something answered, readable or not, which a 1.0.5 board never does.
+            unanswered = 0
             if result == Enums.COBSRESULT.OKAY and FirmwareVersionTuple(reply):
-                return reply
+                if FirmwareSupport(reply) != Enums.FIRMWARESUPPORT.UNSUPPORTED or reply == unconfirmed:
+                    return reply
+                unconfirmed = reply
         return None
 
     def RequestBufferReset(self, ID):

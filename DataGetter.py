@@ -313,10 +313,12 @@ class DataGetter:
         it is read again. Returns True if the record size changed.
 
         No mode request goes out here: the 56-byte records of a restarted board must be parsed
-        first, as the switch empties its buffer. The version request between the reply and the ACK
-        makes the board ignore that ACK, so it sends these records again, which are taken as
-        resends, and raises No Ack. The DFM then reads its version again (DFM._CheckRecordFormat),
-        and that read switches it."""
+        first, as the switch empties its buffer. The DFM then reads its version again
+        (DFM._CheckRecordFormat), and that read switches it. The version request made here, between
+        the reply and its ACK, makes the board ignore that ACK. Usually the switch comes next and
+        drops those records, which are already queued. If another status read comes first (a
+        reply that was full is read again at once), the board sends them again with No Ack set,
+        and they are taken as resends."""
         other = StatusPacket.V3_PACKET_SIZE if self._RecordSize(info) == StatusPacket.V4_PACKET_SIZE else StatusPacket.V4_PACKET_SIZE
         if(info.DFMType != DFMTYPE.PLETCHERV3 or size == 0 or size % other != 0):
             return False

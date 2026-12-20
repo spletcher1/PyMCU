@@ -30,6 +30,11 @@ COMMAND_WAIT_REPORTED = 10.0
 INSTRUCTION_APPLY_SECONDS = 0.5
 # Times an instruction is sent again because the DFM's records showed another one.
 MAX_INSTRUCTION_RESENDS = 3
+# A 1.0.5 board logs each version request as an unknown command (P Type), which is kept off the
+# DFM page and out of the messages. Only so many records can carry that: one per request at most,
+# and only in a read made this soon after the requests. Anything else is a real unknown command.
+PROBE_MASK_RECORDS = COMM.VERSION_ATTEMPTS
+PROBE_MASK_SECONDS = 30.0
 
 def StartingBaseline(total, count):
     """The mean of count readings that add up to total, rounded half up to a whole count (the
@@ -77,7 +82,7 @@ class DFM:
         self.ID=id
         self.DFMType = dfmType
         ## False once the firmware is known to be one PyMCU doesn't drive (test builds 2.0.0 to
-        ## 4.0.1): the DFM is then sent nothing (CheckStatusV3) and its reads are skipped.
+        ## 4.0.1): the DFM is then sent nothing (SendCommands) and its reads are skipped.
         self.isSupported = True
         self.outputFile = "DFM" + str(self.ID) + "_0.csv"
         self.outputFileIncrementor=0
@@ -86,6 +91,12 @@ class DFM:
         self.theData = DataBuffer.DataBuffer()
         self.sampleIndex=1
         self.lastDFMIndex=0
+        # Whether the record behind lastDFMIndex was a Paradigm mode one (127 bytes); None before
+        # the first record. A 56-byte record after such a record means the DFM restarted.
+        self.lastRecordIsV4=None
+        # True while the last reply held as many 56-byte records as fit, so more are waiting on
+        # the DFM (see _SwitchMustWait).
+        self.isBacklogWaiting=False
         # Buffer resets seen in the reads so far (see StatusPacket.bufferResetCount).
         self.bufferResetCount=0
         self.signalBaselines=array.array("i",(0 for i in range(0,12)))
@@ -144,10 +155,13 @@ class DFM:
         # This is true because we need to get this ASAP for each DFM upon connection.
         self.isVersionGetNeeded = True
         self.isLinkageSetNeeded=False
-        # True after version requests that a 1.0.5 board didn't answer (see UpdateReportedValues).
+        # True after version requests that a 1.0.5 board didn't answer (see UpdateReportedValues),
+        # with the number of records whose probe error has been masked since (the next clean
+        # record then ends the masking) and the time (time.monotonic()) after which a read no
+        # longer counts as holding the requests' records.
         self.maskProbeError = False
-        # True once a record's probe error has been masked; the next clean record ends the masking.
-        self.probeErrorMasked = False
+        self.probeErrorsMasked = 0
+        self.probeMaskUntil = 0.0
         # The error byte of the last record, so each error is reported when it appears.
         self.lastErrorFlags = 0
         self.retryTime=0.0
@@ -322,14 +336,19 @@ class DFM:
                 # a Paradigm board that restarted sends 1.0.5 records until it is switched again.
                 self.currentDFMErrors.display = (DFMErrors.ERROR_DISPLAY_PARADIGM if sp.isV4
                                                  else DFMErrors.ERROR_DISPLAY_1_0_5)
-            if(self.maskProbeError and errorFlags & DFMErrors.P_TYPE_MASK):
+            if(self.maskProbeError):
                 # Firmware 1.0.5 flags each version request as an unknown command. That isn't the
-                # DFM's fault, so the records that report it are cleaned up and the box stays
-                # clear. The requests are 30 ms apart, so they can land in two records in a row.
-                errorFlags &= ~DFMErrors.P_TYPE_MASK
-                self.probeErrorMasked = True
-            elif(self.maskProbeError and self.probeErrorMasked):
-                self.maskProbeError = False
+                # DFM's fault, so for the records that report it the box stays clear and no message
+                # is posted (the data file keeps the DFM's byte). The requests are 30 ms apart, so
+                # they can land in two records in a row. More flagged records than there were
+                # requests, or one read long after them, is a real unknown command and is shown.
+                isInTime = sp.readTime is None or sp.readTime <= self.probeMaskUntil
+                if(isInTime and errorFlags & DFMErrors.P_TYPE_MASK and self.probeErrorsMasked < PROBE_MASK_RECORDS):
+                    errorFlags &= ~DFMErrors.P_TYPE_MASK
+                    self.probeErrorsMasked += 1
+                elif(self.probeErrorsMasked or not isInTime):
+                    # A clean record after the flagged ones, too many of them, or too late.
+                    self.maskProbeError = False
             if(not isRecording and self.currentDFMErrors.display is DFMErrors.ERROR_DISPLAY_PARADIGM):
                 # Packets aren't kept then, so an overflow loses nothing. It is also certain
                 # when the MCU asks for the latest packet only, as nothing drains the buffer.
@@ -368,6 +387,7 @@ class DFM:
             self.bufferResetCount = currentStatusPackets[0].bufferResetCount
             self.sampleIndex=1
             self.lastDFMIndex=0
+            self.lastRecordIsV4=None
             # A buffer reset also restarts the DFM's Activation counts.
             self.lastActivationsRaw = [0]*12
             self.activationTotals = [0]*12
@@ -410,6 +430,9 @@ class DFM:
         # packets before a bad one aren't sent again.
         if(newPackets):
             self.UpdateReportedValues(newPackets,saveDataToQueue)
+        last = currentStatusPackets[-1]
+        if(last.processResult == Enums.PROCESSEDPACKETRESULT.OKAY):
+            self.isBacklogWaiting = last.isFullReply and not last.isV4
         self.CheckStatus()
 
     def _ProcessPacket(self,sp,saveDataToQueue,theMessageType,newPackets,repeated):
@@ -421,7 +444,7 @@ class DFM:
         elif(sp.recordIndex<=0):
             # It's okay now to receive these because of the fast buffer reset and call. I will not call this an error.
             print("({:d}) Empty packet received".format(self.ID))
-        elif(saveDataToQueue and sp.recordIndex <= self.lastDFMIndex - ResendWindow(sp)):
+        elif(saveDataToQueue and (sp.recordIndex <= self.lastDFMIndex - ResendWindow(sp) or self._IsBackIn105Mode(sp))):
             self._StartRestart(sp)
             self._AcceptPacket(sp,saveDataToQueue,newPackets)
         elif(sp.recordIndex<=self.lastDFMIndex):
@@ -429,6 +452,14 @@ class DFM:
             repeated.append(sp)
         else:
             self._AcceptPacket(sp,saveDataToQueue,newPackets)
+
+    def _IsBackIn105Mode(self,sp):
+        """True for a 56-byte record that isn't beyond the last record, when that one was a Paradigm
+        mode record. Only a power-up puts a DFM back in 1.0.5 mode, so it restarted and its count
+        began again, however few records it had sent: this isn't a record sent again, whatever
+        ResendWindow says. The 56-byte records that follow are compared with each other as usual."""
+        return (self.DFMType==Enums.DFMTYPE.PLETCHERV3 and self.lastRecordIsV4 is True
+                and not sp.isV4 and sp.recordIndex <= self.lastDFMIndex)
 
     def _CheckRecordFormat(self,sp):
         """A record of the other size than this DFM's firmware sends. Checked for every record
@@ -456,6 +487,7 @@ class DFM:
                 self._ReportLostRecords(sp)
                 self.SetStatus(Enums.CURRENTSTATUS.ERROR)
             self.lastDFMIndex = sp.recordIndex
+            self.lastRecordIsV4 = sp.isV4
         if(self.restartPackets is not None):
             self.restartPackets.append(sp)
         else:
@@ -496,6 +528,7 @@ class DFM:
                         Enums.MESSAGETYPE.ERROR)
         self.restartPackets = []
         self.lastDFMIndex = 0
+        self.lastRecordIsV4 = None
         # The Activation totals carry on from where they were.
         self.lastActivationsRaw = [0]*12
         self.lastSentParadigmName = None
@@ -688,12 +721,17 @@ class DFM:
         mode, so the switch is tried again and no instruction is sent meanwhile."""
         v = self.MP.GetVersion(self.ID)
         if(v is None):
+            # The requests went out all the same, and a 1.0.5 board has logged each one.
+            if(self.firmwareVersion in (INITIAL_VERSION, COMM.LEGACY_VERSION.decode("ascii"))):
+                self._MaskProbeErrors()
             return False
         previous = self.firmwareVersion
         self.firmwareVersion = v.decode("utf-8", errors="replace")
-        # No answer means 1.0.5, and that board has just logged the request as an unknown command.
-        self.maskProbeError = (v == COMM.LEGACY_VERSION)
-        self.probeErrorMasked = False
+        # No answer means 1.0.5, and that board has just logged each request as an unknown command.
+        if(v == COMM.LEGACY_VERSION):
+            self._MaskProbeErrors()
+        else:
+            self.maskProbeError = False
         # The meaning of the error bits also depends on the firmware.
         self.currentDFMErrors.display = DFMErrors.V3ErrorDisplay(self.firmwareVersion)
         support = COMM.FirmwareSupport(v)
@@ -719,13 +757,29 @@ class DFM:
             self.isSupported = True
         return True
 
+    def _MaskProbeErrors(self):
+        """Version requests have just gone to a board that doesn't know them (UpdateReportedValues)."""
+        self.maskProbeError = True
+        self.probeErrorsMasked = 0
+        self.probeMaskUntil = time.monotonic() + PROBE_MASK_SECONDS
+
     def HasPendingCommands(self):
-        """True while the DFM has a buffer reset, instruction or linkage waiting to be sent, or is
-        still to be switched to Paradigm mode, so that a board not on screen is switched too. A
-        DFM on firmware PyMCU doesn't drive is sent nothing, so it has nothing waiting."""
-        isSwitchNeeded = COMM.FirmwareSupport(self.firmwareVersion) == Enums.FIRMWARESUPPORT.SWITCH_NEEDED
-        return self.isSupported and (self.isBufferResetNeeded or self.isInstructionUpdateNeeded
-                                     or self.isLinkageSetNeeded or isSwitchNeeded)
+        """True while the DFM has a version read, buffer reset, instruction or linkage waiting. The
+        version read counts so that a board not on screen is asked again when the read at Find DFM
+        failed, and is switched to Paradigm mode when it was left in 1.0.5 mode (the read stays
+        wanted until the switch is acknowledged). A DFM on firmware PyMCU doesn't drive is sent
+        nothing, so it has nothing waiting."""
+        return self.isSupported and (self.isVersionGetNeeded or self.isBufferResetNeeded
+                                     or self.isInstructionUpdateNeeded or self.isLinkageSetNeeded)
+
+    def _SwitchMustWait(self):
+        """Reading the version switches a board in 1.0.5 mode to Paradigm mode, and the switch
+        empties its record buffer. A board that restarted during a recording and wasn't read for a
+        while holds more 56-byte records than one reply takes, so the version read waits until a
+        reply that wasn't full has brought the last of them. Not for a board known as 1.0.5,
+        which is never switched."""
+        return (self.isBacklogWaiting
+                and COMM.FirmwareSupport(self.firmwareVersion) != Enums.FIRMWARESUPPORT.V1_0_5)
 
     def CheckStatusV3(self):
         # A DFM that isn't answering, or isn't being read, isn't sent anything: the commands would
@@ -747,7 +801,7 @@ class DFM:
             return
         isFailed = False
         # Get the version first so the first instruction is sent in the right format.
-        if(self.isVersionGetNeeded):
+        if(self.isVersionGetNeeded and not self._SwitchMustWait()):
             if self.ReadFirmwareVersion():
                 self._CommandSucceeded("version request")
                 if(not self.isSupported):

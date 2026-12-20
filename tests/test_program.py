@@ -447,6 +447,20 @@ class StagedProgram(unittest.TestCase):
         self.assertFalse(group.theDFMs[3].isInstructionUpdateNeeded)
 
 
+    def test_a_dfm_without_a_baseline_doesnt_hold_back_the_others(self):
+        # DFM 3 was unplugged as the recording started, so its baseline never finishes. DFM 2
+        # must still get its Intervals.
+        group = self.Group()
+        group.currentProgram.startTime = datetime.datetime.today() - datetime.timedelta(minutes=1)
+        group.currentProgram.isActive = True
+        group.isWriting = True                       # the recording has started
+        group.theDFMs[3].BaselineDFM()
+        group.UpdateProgramStatus()
+        self.assertTrue(group.theDFMs[2].isInstructionUpdateNeeded)
+        self.assertEqual(group.theDFMs[2].currentPosition, (0, 1))
+        self.assertFalse(group.theDFMs[3].isInstructionUpdateNeeded)
+
+
 ADAPTIVE = """
 [General]
 {}

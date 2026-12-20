@@ -193,6 +193,20 @@ class Generations(unittest.TestCase):
         d.SendCommands()
         self.assertFalse(d.HasPendingCommands())
 
+    def test_failed_version_read_counts_as_waiting(self):
+        # The version read at Find DFM failed. A board that isn't on screen is only sent what it
+        # is waiting for (DFMGroup._SendWaitingCommands), so the version read must count.
+        d = DFM.DFM(5, Enums.DFMTYPE.PLETCHERV3, ProbeMP([None, b"4.0.2"]))
+        self.assertFalse(d.ReadFirmwareVersion())
+        self.assertEqual(d.firmwareVersion, DFM.INITIAL_VERSION)
+        self.assertTrue(d.HasPendingCommands())
+        group = object.__new__(DFMGroup.DFMGroup)
+        group.theDFMs = {1: MakeDFM(), 5: d}
+        group.activeDFM = group.theDFMs[1]
+        group._SendWaitingCommands()
+        self.assertEqual(d.firmwareVersion, "4.0.2")
+        self.assertFalse(d.HasPendingCommands())
+
     def test_board_in_1_0_5_mode_gets_nothing_until_it_switches(self):
         # The reader sends the mode request; a board that still says 1.9.0 didn't take it.
         MESSAGES.clear()
@@ -270,6 +284,41 @@ class Generations(unittest.TestCase):
         d.UpdateReportedValues([Packet56(errorFlags=0x04)], False)
         self.assertEqual(d.currentDFMErrors.GetStatus((2,)), Enums.REPORTEDERRORSTATUS.CURRENT)
 
+    def test_probe_mask_doesnt_hide_a_real_unknown_command(self):
+        shown, hidden = Enums.REPORTEDERRORSTATUS.CURRENT, Enums.REPORTEDERRORSTATUS.NEVER
+        # More flagged records in a row than there were requests: the extra one is real.
+        d = MakeProbedDFM(COMM.LEGACY_VERSION)
+        for index in range(1, DFM.PROBE_MASK_RECORDS + 1):
+            d.UpdateReportedValues([Packet56(errorFlags=0x04, index=index)], False)
+        self.assertEqual(d.currentDFMErrors.GetStatus((2,)), hidden)
+        d.UpdateReportedValues([Packet56(errorFlags=0x04, index=9)], False)
+        self.assertEqual(d.currentDFMErrors.GetStatus((2,)), shown)
+        # The record the requests marked was never read (the DFM wasn't on screen), so the mask
+        # is still set long after. A read made then can't hold it: this one is real.
+        d = MakeProbedDFM(COMM.LEGACY_VERSION)
+        soon, late = V3Packets([1], errorFlags=0x04), V3Packets([2], errorFlags=0x04)
+        late[0].readTime = time.monotonic() + DFM.PROBE_MASK_SECONDS + 1
+        d.UpdateReportedValues(late, False)
+        self.assertEqual(d.currentDFMErrors.GetStatus((2,)), shown)
+        self.assertFalse(d.maskProbeError)
+        d = MakeProbedDFM(COMM.LEGACY_VERSION)
+        d.UpdateReportedValues(soon, False)
+        self.assertEqual(d.currentDFMErrors.GetStatus((2,)), hidden)
+
+    def test_failed_version_read_masks_its_requests_too(self):
+        # The requests of a read that settled nothing still went to the board.
+        d = MakeProbedDFM([COMM.LEGACY_VERSION, None])
+        d.UpdateReportedValues([Packet56(errorFlags=0x04, index=1)], False)
+        d.UpdateReportedValues([Packet56(index=2)], False)
+        self.assertFalse(d.maskProbeError)
+        self.assertFalse(d.ReadFirmwareVersion())
+        self.assertTrue(d.maskProbeError)
+        d.UpdateReportedValues([Packet56(errorFlags=0x04, index=3)], False)
+        self.assertEqual(d.currentDFMErrors.GetStatus((2,)), Enums.REPORTEDERRORSTATUS.NEVER)
+        d = MakeProbedDFM([b"4.0.2", None])              # a board that answers knows the request
+        self.assertFalse(d.ReadFirmwareVersion())
+        self.assertFalse(d.maskProbeError)
+
 
 class Records(unittest.TestCase):
     def Packets(self, d, index, activations, resetCount=0):
@@ -335,6 +384,17 @@ def V4Packets(d, indexes, full=False, since=None, activations=None, resetCount=0
         sp.ProcessStatusPacket(Record(index=i, number=d.instructionNumber, activations=activations),
                                datetime.datetime(2026, 1, 1), 0, StatusPacket.V4_PACKET_SIZE)
         sp.bufferResetCount, sp.isFullReply, sp.secondsSinceReset = resetCount, full, since
+        packets.append(sp)
+    return packets
+
+
+def V3Packets(indexes, full=False, since=None, errorFlags=0):
+    """One read's 56-byte packets (firmware 1.0.5, or 4.0.2 in 1.0.5 mode)."""
+    packets = []
+    for i in indexes:
+        sp = StatusPacket.StatusPacket(0, 5, Enums.DFMTYPE.PLETCHERV3)
+        sp.ProcessStatusPacket(Record56(index=i, errorFlags=errorFlags), datetime.datetime(2026, 1, 1))
+        sp.isFullReply, sp.secondsSinceReset, sp.readTime = full, since, time.monotonic()
         packets.append(sp)
     return packets
 
@@ -447,6 +507,62 @@ class Integrity(unittest.TestCase):
         self.assertEqual([c[0] for c in d.MP.calls], ["GetVersion", "SendParadigmInstruction", "SendLinkage"])
         self.assertFalse(d.isVersionGetNeeded or d.isInstructionUpdateNeeded or d.isLinkageSetNeeded)
         self.assertTrue(any("sent 1.0.5 records" in t for t in Texts()))
+        # The two records are in the data file, at the Index the time of their read gives them
+        # (3 s into the recording is Index 15), and the restart is reported.
+        self.assertEqual([i for i, _ in Stored(d)], list(range(1, 11)) + [14, 15])
+        self.assertEqual(len([t for t in Texts() if "restarted: its record count" in t]), 1)
+
+    def test_restart_in_the_first_records_is_not_taken_for_a_resend(self):
+        # A 4.0.2 board that restarts 4 s into a recording sends 56-byte records numbered from 1,
+        # which is inside ResendWindow of the 20 records it had sent. Only a power-up puts a
+        # board back in 1.0.5 mode, so they are new records, not the old ones sent again.
+        d = self.d
+        d.MP = ProbeMP(b"4.0.2")
+        d.ProcessPackets(V4Packets(d, range(1, 21)), True)
+        d.ProcessPackets(V3Packets(range(1, 6), since=6.0), True)       # 6 s in is Index 30
+        self.assertEqual([i for i, _ in Stored(d)], list(range(1, 21)) + [26, 27, 28, 29, 30])
+        self.assertEqual(len([t for t in Texts() if "restarted: its record count" in t]), 1)
+        self.assertFalse(any("sent again" in t for t in Texts()))
+        self.assertTrue(any("Index 21 to 25 are missing" in t for t in Texts()))
+        # The same 56-byte records again (their ACK was lost) are resends, not a second restart.
+        d.ProcessPackets(V3Packets(range(1, 7), since=6.4), True)
+        self.assertEqual([i for i, _ in Stored(d)][-2:], [30, 31])
+        self.assertEqual(len([t for t in Texts() if "restarted: its record count" in t]), 1)
+        self.assertTrue(any("sent again" in t for t in Texts()))
+        # Switched back, the board's count carries on in Paradigm mode records.
+        d.ProcessPackets(V4Packets(d, [7, 8], since=6.8), True)
+        self.assertEqual([i for i, _ in Stored(d)][-3:], [31, 32, 33])
+        self.assertEqual(len([t for t in Texts() if "restarted: its record count" in t]), 1)
+        self.assertEqual(len(Stored(d)), 28)
+
+    def test_switch_waits_for_a_restarted_boards_backlog(self):
+        # The switch empties the board's buffer. A restarted board that wasn't read for a while
+        # holds more records than one reply takes, so its version isn't read (which switches it)
+        # until a reply that wasn't full has brought the last of them.
+        d = self.d
+        d.MP = ProbeMP(b"4.0.2")
+        d.ProcessPackets(V4Packets(d, range(1, 201)), True)
+        d.MP.calls.clear()
+        d.ProcessPackets(V3Packets(range(1, 61), full=True, since=52.0), True)
+        self.assertTrue(d.isVersionGetNeeded)
+        self.assertNotIn("GetVersion", [c[0] for c in d.MP.calls])
+        self.assertEqual(Sent(d), [])                    # and no instruction before the switch
+        self.assertTrue(d.HasPendingCommands())
+        d.CheckStatusV3()                                # the worker's passes between reads
+        self.assertNotIn("GetVersion", [c[0] for c in d.MP.calls])
+        d.ProcessPackets(V3Packets(range(61, 76), since=55.0), True)    # the rest: 55 s in is Index 275
+        self.assertEqual([c[0] for c in d.MP.calls if c[0] != "SendLinkage"], ["GetVersion", "SendParadigmInstruction"])
+        self.assertEqual([i for i, _ in Stored(d)][200:], list(range(201, 276)))
+        self.assertFalse(any("Lost" in t for t in Texts()))
+
+    def test_a_1_0_5_boards_version_read_doesnt_wait_for_its_backlog(self):
+        # A 1.0.5 board is never switched, so nothing of its is at stake: unchanged.
+        d = MakeProbedDFM(COMM.LEGACY_VERSION)
+        d.ProcessPackets(V3Packets(range(1, 61), full=True), True)
+        d.isVersionGetNeeded = True
+        d.MP.calls.clear()
+        d.CheckStatusV3()
+        self.assertIn("GetVersion", [c[0] for c in d.MP.calls])
 
     def test_1_0_5_no_ack_reported_while_not_recording(self):
         # Bit 1 is No Ack on 1.0.5, not an overflow, so it isn't hidden outside a recording.
@@ -722,6 +838,12 @@ class Compatibility(unittest.TestCase):
         problems = self.Problems("1.9.0")
         self.assertEqual(len(problems), 2)
         self.assertIn("hasn't switched to Paradigm mode", problems[0])
+
+    def test_board_with_unread_version_listed(self):
+        # Its version read failed at Find DFM, so it could be anything: no Program starts yet.
+        problems = self.Problems(DFM.INITIAL_VERSION)
+        self.assertEqual(problems, ["DFM {}: its firmware version hasn't been read yet: try again shortly, "
+                                    "or run Find DFM again".format(ID) for ID in (2, 5)])
 
     def test_1_0_5_board_listed_with_each_reason(self):
         problems = self.ProblemsWithProbedDFMs(MakeProbedDFM(COMM.LEGACY_VERSION, ID=2), MakeProbedDFM(COMM.LEGACY_VERSION, ID=3))

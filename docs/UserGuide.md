@@ -535,6 +535,7 @@ DFM firmware is updated by lab staff with MPLAB X and an MPLAB ICD 5 programmer 
 | "Program not loaded" | A mistake in the file | Fix the line named in the message ([ProgramFormat.md](ProgramFormat.md)) |
 | The Compatibility Check lists a DFM | Its firmware can't run part of the Program | Update the board, unplug it, or change the Program ([FirmwareCompatibility.md](FirmwareCompatibility.md)) |
 | The Compatibility Check says a DFM "hasn't switched to Paradigm mode yet" | A 4.0.2 board that was just powered on, or didn't acknowledge the switch | Try again in a few seconds; if it persists, switch the DFM off and on |
+| The Compatibility Check says a DFM's "firmware version hasn't been read yet" | The version request at Find DFM wasn't answered clearly; the MCU asks again about once a second | Try again in a few seconds; if it persists, run **Find DFM** again |
 | A 4.0.2 DFM doesn't work on an MCU with an older PyMCU | It was moved from an MCU with PyMCU 4.0.2 and is still in Paradigm mode | Switch the DFM off and on |
 | (OptoLid) LEDs don't come on | The first few seconds are always dark (baseline); the Threshold is too high; the Wells are `Off`; the OptoLid is unplugged | Wait 5 to 10 seconds, check the Program description, test with **Outputs** |
 | (OptoLid) LEDs are on all the time | `On` Wells, OpenLoop or NonFeeding, a Threshold too low, or `Baseline: No` with high resting signals | Check the Program description and the plot |

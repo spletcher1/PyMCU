@@ -285,7 +285,7 @@ It also:
 ### COMM.py
 
 - `MODE_1_0_5_VERSION = b"1.9.0"`; `PARADIGM_FIRMWARE = (4, 0, 2)`; `MODE_REQUEST = 0xF6`; `MODE_REQUEST_KEY = b"PDGM"`.
-- `SendModeRequest(ID)`: `_SendRequest(ID, MODE_REQUEST)`, then waits for the ACK as `SendBufferReset` does. Returns True if ACKed.
+- `SendModeRequest(ID)`: `_SendChecksummedRequest(ID, MODE_REQUEST, MODE_REQUEST_KEY)`, then waits for the ACK as `SendLinkage` does. Returns True if ACKed.
 - `FirmwareSupport(version)` returns one of:
   - `V1_0_5` for `LEGACY_VERSION`;
   - `SWITCH_NEEDED` for `MODE_1_0_5_VERSION`;

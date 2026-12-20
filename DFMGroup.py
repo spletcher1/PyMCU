@@ -467,9 +467,10 @@ class DFMGroup:
             elif(self.currentProgram.IsAfterExperiment()):
                 self.StopCurrentProgram()
 
-            # No instructions until baselining is done, so thresholds are never partly baselined.
-            if(self.currentProgram.IsDuringExperiment() and
-               not any(d.isCalculatingBaseline for d in self.theDFMs.values())):
+            # Each DFM gets its instructions once its own baseline is done (UpdateDFMInstructions).
+            # They don't wait for each other: a DFM that can't be read never finishes its
+            # baseline, and would hold back every other DFM's Intervals for the whole recording.
+            if(self.currentProgram.IsDuringExperiment()):
                 self.UpdateDFMInstructions()
 
     def UpdateDFMInstructions(self):
@@ -496,7 +497,8 @@ class DFMGroup:
         list. Each DFM is checked against its own firmware (read at connection): firmware 1.0.5
         can't run the ratio types, Acclimation, the NonFeeding type or times above 65535 ms, which
         need 4.0.2. A board on test firmware 2.0.0 to 4.0.1 can't run anything until it is
-        reflashed, and a 4.0.2 board that hasn't switched to Paradigm mode runs nothing yet. A V2
+        reflashed, and a 4.0.2 board that hasn't switched to Paradigm mode runs nothing yet. A
+        board whose version hasn't been read yet could be any of these, so it is listed too. A V2
         (I2C) DFM runs the old settings, so only the ratio types and Acclimation count."""
         problems = []
         for ID, d in sorted(self.theDFMs.items()):
@@ -507,8 +509,12 @@ class DFMGroup:
                 if(needed):
                     problems.append("DFM {} is a V2 DFM, which can't run: {}".format(ID, "; ".join(needed)))
                 continue
+            if(d.firmwareVersion == DFM.INITIAL_VERSION):
+                # The read at Find DFM failed; it is tried again about once a second.
+                problems.append("DFM {}: its firmware version hasn't been read yet: try again shortly, or run Find DFM again".format(ID))
+                continue
             support = COMM.FirmwareSupport(d.firmwareVersion)
-            if(support == Enums.FIRMWARESUPPORT.UNSUPPORTED and d.firmwareVersion != DFM.INITIAL_VERSION):
+            if(support == Enums.FIRMWARESUPPORT.UNSUPPORTED):
                 problems.append("DFM {} (firmware {}): reflash it with DFM firmware {}, then run Find DFM again".format(
                     ID, d.firmwareVersion, COMM.PARADIGM_FIRMWARE_TEXT))
                 continue
