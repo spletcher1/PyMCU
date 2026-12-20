@@ -149,14 +149,15 @@ def InstructionPayload(instruction):
     """The 41-byte instruction's body (firmware 1.0.5, and 4.0.2 in 1.0.5 mode): dark, frequency,
     pulse width, and 2-byte decay, delay and max time on, then the 12 thresholds.
 
-    A -1 threshold goes out as 0xFFFF, which the firmware treats as 'never on'.
+    A -1 threshold goes out as 0xFFFF, which the firmware treats as 'never on'. Under OpenLoop
+    every other threshold goes out as 0, 'always on' (DFMInstruction.legacyThresholds).
     """
     frequency, pulseWidth, decay, delay, maxTimeOn = instruction.paradigm.LegacyFields()
     payload = bytes((1 if instruction.theDarkState == Enums.DARKSTATE.ON else 0,))
     payload += _Field(frequency, 2) + _Field(pulseWidth, 2)
     for value in (decay, delay, maxTimeOn):
         payload += _Field(value, 2)
-    for threshold in instruction.adjustedThresholds:
+    for threshold in instruction.legacyThresholds:
         payload += _Field(threshold, 2)
     return payload
 

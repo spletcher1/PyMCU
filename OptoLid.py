@@ -10,7 +10,7 @@ class OptoLid:
             self.theWells.append(OptoWell.OptoWell())
 
     def UpdateWithInstruction(self, currentInstruction):
-        self.SetAllThresholds(currentInstruction.adjustedThresholds)    
+        self.SetAllThresholds(currentInstruction.legacyThresholds)    
         for i in range(0,12):
             self.theWells[i].delay=currentInstruction.delay
             self.theWells[i].decay=currentInstruction.decay            

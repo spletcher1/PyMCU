@@ -134,6 +134,36 @@ class Instructions(unittest.TestCase):
                                         {"ActivationMs": 500, "LockoutMs": 1000, "Acclimation": 3})
         self.assertEqual(acclimation.FirmwareNeeded((1, 0, 5)), "Acclimation needs DFM firmware 4.0.2")
 
+    def test_fixed_interval_settings_that_1_0_5_runs_as_something_else(self):
+        # Its delay of 0 is closed loop, a decay of 0 runs as 1000 ms, and a decay longer than the
+        # delay is cut to it.
+        def FixedInterval(activation, lockout):
+            return Paradigm.Paradigm("FI", Paradigm.ParadigmType.FIXEDINTERVAL,
+                                     {"ActivationMs": activation, "LockoutMs": lockout})
+        for activation, lockout in ((1000, 60000), (1000, 1000)):
+            self.assertIsNone(FixedInterval(activation, lockout).FirmwareNeeded((1, 0, 5)))
+        cases = {(0, 1000): "ActivationMs 0", (1000, 0): "LockoutMs 0", (2000, 1000): "ActivationMs above LockoutMs"}
+        for (activation, lockout), words in cases.items():
+            paradigm = FixedInterval(activation, lockout)
+            for version in ((1, 0, 5), (1, 9, 0)):
+                self.assertEqual(paradigm.FirmwareNeeded(version), "FixedInterval with {} needs DFM firmware 4.0.2".format(words))
+            self.assertIsNone(paradigm.FirmwareNeeded((4, 0, 2)))
+            self.assertIsNone(paradigm.FirmwareNeeded())   # a V2 DFM
+
+    def test_open_loop_thresholds_go_to_old_boards_as_on(self):
+        # OpenLoop ignores every threshold but Off. Firmware 1.0.5 would run a signal level as
+        # closed loop, so it gets On (0).
+        openLoop = Paradigm.Paradigm("Open", Paradigm.ParadigmType.OPENLOOP)
+        instruct = Instruction.DFMInstruction(Enums.DARKSTATE.OFF, openLoop)
+        instruct.SetOptoValues([20, Instruction.ON, Instruction.OFF] + [Instruction.OFF] * 9)
+        instruct.SetBaseline([100] * 12)
+        payload = COMM.InstructionPayload(instruct)
+        self.assertEqual(struct.unpack(">3H", payload[11:17]), (0, 0, 0xFFFF))
+        self.assertEqual(list(instruct.legacyThresholds[:3]), [Instruction.ON, Instruction.ON, Instruction.OFF])
+        # Other types, and Paradigm mode, keep the signal level.
+        self.assertEqual(list(instruct.adjustedThresholds[:3]), [120, Instruction.ON, Instruction.OFF])
+        self.assertEqual(struct.unpack(">H", COMM.InstructionPayload(ClosedLoop())[11:13]), (20,))
+
     def test_contact_counter_flag_and_units(self):
         instruct = Instruction.DFMInstruction(Enums.DARKSTATE.OFF, Contact())
         instruct.SetOptoValues([20] + [Instruction.OFF] * 11)

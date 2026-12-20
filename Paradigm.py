@@ -335,7 +335,8 @@ class Paradigm:
         4.0.2 in Paradigm mode runs every Paradigm. Firmware 1.0.5 (and 4.0.2 still in 1.0.5 mode,
         which reports 1.9.0) runs the old settings: it can't run the ratio types or Acclimation,
         doesn't know the NonFeeding type (it would run fixed interval instead, with no warning), and
-        its 2-byte times stop at 65535 ms. Without a version (a V2 DFM), only the ratio types and
+        its 2-byte times stop at 65535 ms. It also runs some FixedInterval settings as something
+        else (FixedIntervalProblem). Without a version (a V2 DFM), only the ratio types and
         Acclimation are reported. Test firmware 2.0.0 to 4.0.1 is refused as a whole elsewhere."""
         if version is not None and version >= PARADIGM_FIRMWARE:
             return None
@@ -349,6 +350,24 @@ class Paradigm:
                 return "the NonFeeding Paradigm type " + needs
             if max(self.LegacyFields()[2:]) > MAX_MS_1_0_5:
                 return "times above 65535 ms need DFM firmware {}.{}.{}".format(*PARADIGM_FIRMWARE)
+            problem = self.FixedIntervalProblem()
+            if problem is not None:
+                return "FixedInterval with {} {}".format(problem, needs)
+        return None
+
+    def FixedIntervalProblem(self):
+        """The FixedInterval settings firmware 1.0.5 runs as something else, or None. Its decay and
+        delay take ActivationMs and LockoutMs: a delay of 0 is its closed loop, a decay of 0 runs as
+        1000 ms, and a decay longer than the delay is cut to the delay plus 1 ms."""
+        if self.type != ParadigmType.FIXEDINTERVAL:
+            return None
+        activation, lockout = self.Get("ActivationMs"), self.Get("LockoutMs")
+        if lockout == 0:
+            return "LockoutMs 0"
+        if activation == 0:
+            return "ActivationMs 0"
+        if activation > lockout:
+            return "ActivationMs above LockoutMs"
         return None
 
     def LegacyFields(self):
@@ -361,7 +380,8 @@ class Paradigm:
         if self.type == ParadigmType.NONFEEDING:
             # Old firmware needs a decay above 0 for non-feeding activation; 0 meant no limit here.
             return (self.frequency, self.pulseWidth | NONFEEDING_PW_FLAG, g("MaxOnMs") or MAX_MS, g("OnDelayMs"), 0)
-        # OpenLoop: thresholds become "always on". Ratio types can't be sent (FirmwareNeeded).
+        # OpenLoop: the thresholds go out as "always on" (DFMInstruction.legacyThresholds). Ratio
+        # types can't be sent (FirmwareNeeded).
         return self.frequency, self.pulseWidth, 0, 0, 0
     #endregion
 

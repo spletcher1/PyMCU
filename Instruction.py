@@ -45,6 +45,15 @@ class DFMInstruction:
     @property
     def maxTimeOn(self):
         return self.paradigm.LegacyFields()[4]
+
+    @property
+    def legacyThresholds(self):
+        """The thresholds as firmware 1.0.5 and V2 DFMs get them. OpenLoop ignores any threshold
+        but Off (docs/ProgramFormat.md), and those DFMs only know that as On: with a signal level
+        they would light the LED only during contact, as closed loop."""
+        if self.paradigm.type == Paradigm.ParadigmType.OPENLOOP:
+            return array.array("i",(OFF if t == OFF else ON for t in self.adjustedThresholds))
+        return self.adjustedThresholds
     #endregion
 
     def SetOptoValues(self,vals):

@@ -492,6 +492,29 @@ class DFMGroup:
     def LoadSimpleProgram(self,startTime,duration):
         self.currentProgram.CreateSimpleProgram(startTime,duration)
 
+    def ReadLegacyVersionsAgain(self):
+        """Asks each DFM taken for firmware 1.0.5 for its version again. COMM.GetVersion takes a
+        DFM for 1.0.5 when two version requests in a row go unanswered, and such a DFM is never
+        asked again, so a 4.0.2 board whose replies were lost at Find DFM would run the Program in
+        1.0.5 mode with nothing to show it. Called before a Program starts; a board that answers
+        now is switched to Paradigm mode. The read worker is stopped meanwhile, as it sends commands too."""
+        legacy = [d for d in self.theDFMs.values() if d.DFMType==Enums.DFMTYPE.PLETCHERV3
+                  and d.firmwareVersion == COMM.LEGACY_VERSION.decode("ascii")]
+        if not legacy:
+            return
+        wasReading = self.isReadWorkerRunning
+        if wasReading:
+            self.StopReadWorker()
+        try:
+            for d in legacy:
+                if d.ReadFirmwareVersion() and d.firmwareVersion != COMM.LEGACY_VERSION.decode("ascii"):
+                    self.NewMessage(d.ID, datetime.datetime.today(), 0,
+                                    "DFM {} answered as firmware {}. It had been taken for firmware 1.0.5, as its "
+                                    "version replies were lost.".format(d.ID, d.firmwareVersion), Enums.MESSAGETYPE.NOTICE)
+        finally:
+            if wasReading:
+                self.StartReadWorker()
+
     def CheckProgramCompatibility(self):
         """Why the loaded Program can't run on the DFMs present: one line per DFM, or an empty
         list. Each DFM is checked against its own firmware (read at connection): firmware 1.0.5

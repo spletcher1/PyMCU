@@ -462,7 +462,7 @@ In this example, Relay 1 and Outputs 1 and 2 are on for the first 2 hours. Then 
 | ProgressiveRatio, FixedRatio, and any Paradigm with Acclimation | Runs | Refused |
 
 - When a Program is loaded, the MCU warns about any DFM that can't run it, naming the DFM and the feature, for example `DFM 7 (firmware 1.0.5) can't run: Acclimation needs DFM firmware 4.0.2`. Run Program then refuses to start until the DFM is updated or the Program changed.
-- Firmware 1.0.5 (the DFMs from 2021, which show `1.0.5` on their page) also can't take a time above 65535 ms (about 65 seconds). It runs its own version of the rules it supports, so details can differ; it doesn't use `EventGapMs`, for example.
+- Firmware 1.0.5 (the DFMs from 2021, which show `1.0.5` on their page) also can't take a time above 65535 ms (about 65 seconds), nor a FixedInterval with `ActivationMs` 0, `LockoutMs` 0, or `ActivationMs` above `LockoutMs`, which it would run as something else. It runs its own version of the rules it supports, so details can differ; it doesn't use `EventGapMs`, for example.
 - Earlier test firmware (2.0.0 to 4.0.1) is refused: reflash it with 4.0.2. [FirmwareCompatibility.md](FirmwareCompatibility.md) has the details.
 - The DFM's firmware version is on its page in the MCU (Firmware).
 

@@ -852,6 +852,28 @@ class Compatibility(unittest.TestCase):
             self.assertIn(words, problems[0])
         self.assertEqual(self.ProblemsWithProbedDFMs(MakeProbedDFM(b"4.0.2", ID=2), MakeProbedDFM(COMM.LEGACY_VERSION, ID=3)), [])
 
+    def test_board_taken_for_1_0_5_is_asked_again_before_a_start(self):
+        # DFM 2's version replies were lost at Find DFM. Before a Program starts it answers, and
+        # the reader has switched it. A real 1.0.5 board is asked again too; a 4.0.2 board isn't.
+        lost = MakeProbedDFM([COMM.LEGACY_VERSION, b"4.0.2"], ID=2)
+        old = MakeProbedDFM(COMM.LEGACY_VERSION, ID=3)
+        modern = MakeProbedDFM(b"4.0.2", ID=4)
+        for d in (lost, old, modern):
+            d.isInstructionUpdateNeeded = d.isLinkageSetNeeded = False
+        notices = []
+        group = object.__new__(DFMGroup.DFMGroup)
+        group.theDFMs = {d.ID: d for d in (lost, old, modern)}
+        group.isReadWorkerRunning = False
+        group.NewMessage = lambda ID, when, sample, text, kind: notices.append((ID, text, kind))
+        group.ReadLegacyVersionsAgain()
+        self.assertEqual((lost.firmwareVersion, old.firmwareVersion, modern.firmwareVersion), ("4.0.2", "1.0.5", "4.0.2"))
+        self.assertEqual([len(d.MP.calls) for d in (lost, old, modern)], [2, 2, 1])
+        # DFM 2 never had its instruction and linkage in Paradigm mode.
+        self.assertTrue(lost.isInstructionUpdateNeeded and lost.isLinkageSetNeeded)
+        self.assertFalse(old.isInstructionUpdateNeeded)
+        self.assertEqual([(ID, kind) for ID, _, kind in notices], [(2, Enums.MESSAGETYPE.NOTICE)])
+        self.assertIn("taken for firmware 1.0.5", notices[0][1])
+
 
 def AdaptiveInterval():
     """ClosedLoop, Wells 1-11 at 20 above their Baseline, Well 12 Off."""

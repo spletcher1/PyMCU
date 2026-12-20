@@ -456,6 +456,9 @@ class MyMainWindow(QtWidgets.QMainWindow):
             self.RunProgramButton.setEnabled(True)
             self.fastUpdateCheckBox.setChecked(False)
         else:
+            # A 4.0.2 board whose version replies were lost at Find DFM is switched now, before
+            # the check, so it doesn't run the Program in 1.0.5 mode.
+            self.theDFMGroup.ReadLegacyVersionsAgain()
             problems = self.theDFMGroup.CheckProgramCompatibility()
             if(problems):
                 # A Program the DFMs can't run would quietly do something else, so it doesn't start.
